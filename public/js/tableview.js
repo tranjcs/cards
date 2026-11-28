@@ -22,13 +22,13 @@ window.TableView = (() => {
   const PILES_TOWARD_YOU = 60;
   const SEAT_RADIUS = 530; // seats sit on this circle around the middle of the table
   const SEAT_W = 260;
-  const SEAT_H = EYE + 92; // heads sit just above your eye line
+  const SEAT_H = EYE + 60; // heads sit at your eye line
   const FAN_MAX = 8;
   const TARGET_FAN_MAX = 12;
   const EDGE_MARGIN = 9; // degrees: point to a player once they're this close to the screen edge
-  const BEHIND = 86; // degrees off-centre past which a seat is behind you
+  // Degrees a seat can reach past the edge of the screen; seats further round are out of view and hidden.
+  const SEAT_REACH = 25;
   const RAIL_RANGE = 90; // the seat bar spans this far either side of straight ahead
-  const HUES = 10;
   const HINT_MS = 4500;
   const HAND_COVERS = 32; // degrees either side of the middle of the screen that your raised hand hides
   const REACH_DROP = 0.9; // how far your hand lowers to let you reach the other player's cards
@@ -60,11 +60,11 @@ window.TableView = (() => {
     return Math.max(smoothstep(3, 15, pitch), 0.9 * smoothstep(18, 40, Math.abs(yaw)));
   }
 
-  /** "Player 3" → "3", like the lobby's avatars. */
-  const shortName = (name) => name.replace(/\D/g, '') || name.charAt(0);
-  function hueFor(name, index) {
-    const number = Number.parseInt(name.replace(/\D/g, ''), 10);
-    return (number > 0 ? number - 1 : index) % HUES;
+  /** "Player 3" → "3": the stand-in when no avatar is given. */
+  function initial(name) {
+    const el = make('span', 'avatar', name.replace(/\D/g, '') || name.charAt(0));
+    el.setAttribute('aria-hidden', 'true');
+    return el;
   }
 
   /** Seats clockwise, starting with the player after you. */
@@ -88,7 +88,7 @@ window.TableView = (() => {
         x,
         z,
         yaw: Math.atan2(x, -z) / RAD,
-        scale: crowd * clamp(Math.hypot(x, z) / 820, 1, 1.35),
+        scale: crowd * clamp(Math.hypot(x, z) / 820, 1, 1.3),
       };
     });
   }
@@ -129,8 +129,11 @@ window.TableView = (() => {
    * @param {HTMLElement} root - empty element to fill; it should cover the screen
    * @param {object} handlers - take(index), draw(), turnTo(yaw), handTap(lowered),
    *   recenter(), enableMotion(), flat(), playAgain(), backToLobby()
+   * @param {object} [options]
+   * @param {(name: string) => HTMLElement} [options.avatar] - a player's avatar, as the room list
+   *   shows it; it should set `--hue`, which colours their seat
    */
-  function create(root, handlers = {}) {
+  function create(root, handlers = {}, { avatar = initial } = {}) {
     const call = (name, ...args) => handlers[name]?.(...args);
     root.classList.add('tv');
 
@@ -144,6 +147,10 @@ window.TableView = (() => {
 
     // The room's glow follows the horizon; it slides rather than repainting.
     const room = make('div', 'tv-room');
+    // The table and the seats turn together, but the table is drawn on its own layer underneath.
+    // Seats sit outside its rim, so it never needs to cover them, and sorting the flat table and
+    // the upright seats as one 3D scene makes browsers cut pieces out of the seats.
+    const tableWorld = make('div', 'tv-world');
     const world = make('div', 'tv-world');
     const felt = make('div', 'tv-felt');
     felt.style.width = `${2 * TABLE_RADIUS}px`;
@@ -165,7 +172,7 @@ window.TableView = (() => {
     discardPile.append(discardSlot, discardLabel);
     piles.append(drawPile, discardPile);
     felt.append(piles);
-    world.append(felt);
+    tableWorld.append(felt);
 
     // ---- your hand --------------------------------------------------------------
 
@@ -233,7 +240,7 @@ window.TableView = (() => {
     hint.hidden = true;
 
     hud.append(top, edge, log, result, handLabel, motionButton, hint);
-    scene.append(room, world, hand, hud);
+    scene.append(room, tableWorld, world, hand, hud);
     root.append(scene);
 
     // ---- state ------------------------------------------------------------------
@@ -276,13 +283,13 @@ window.TableView = (() => {
       const layout = seatLayout(playerCount);
       seats = others.map((player, i) => {
         const spot = layout[i];
-        const hue = `var(--tv-hue-${hueFor(player.name, i)})`;
+        const face = avatar(player.name);
         const el = make('div', 'tv-seat');
-        el.style.setProperty('--tv-hue', hue);
+        el.style.setProperty('--hue', face.style.getPropertyValue('--hue') || String((i * 67) % 360));
         el.style.transform = `translate3d(${spot.x - SEAT_W / 2}px, ${EYE - SEAT_H}px, ${spot.z}px) rotateY(${-spot.yaw}deg) scale(${spot.scale})`;
         const head = make('div', 'tv-seat__head');
         const ring = make('div', 'tv-seat__ring');
-        head.append(ring, make('span', 'tv-seat__initial', shortName(player.name)));
+        head.append(ring, face);
         const plate = make('div', 'tv-seat__plate');
         const cards = make('div', 'tv-seat__fan');
         const chip = make('div', 'tv-seat__chip', 'Take a card');
@@ -291,8 +298,7 @@ window.TableView = (() => {
         world.append(el);
 
         const dot = button('tv-rail__dot', `Look at ${player.name}`, () => call('turnTo', spot.yaw));
-        dot.append(make('span', '', shortName(player.name)));
-        dot.style.setProperty('--tv-hue', hue);
+        dot.append(avatar(player.name));
         dot.style.left = `${railPercent(spot.yaw)}%`;
         rail.append(dot);
 
@@ -397,11 +403,11 @@ window.TableView = (() => {
       const actions = [];
       if (host.isYou) {
         if (host.canStart) {
-          const again = button('button button--primary', '', () => call('playAgain'));
-          again.textContent = 'Play again';
+          const again = button('button button--go', '', () => call('playAgain'));
+          again.textContent = host.startLabel ?? 'Play again';
           actions.push(again);
         }
-        const lobby = button('button tv-button--ghost', '', () => call('backToLobby'));
+        const lobby = button('button', '', () => call('backToLobby'));
         lobby.textContent = 'Back to lobby';
         actions.push(lobby);
       } else if (host.name) {
@@ -437,7 +443,7 @@ window.TableView = (() => {
      * @param {string} model.status - what's happening, as the flat view says it
      * @param {string} model.lastDraw - the last card you took or lost, or ''
      * @param {string} model.result - the end-of-game message, or ''
-     * @param {{ isYou: boolean, name: string|null, canStart: boolean }} model.host
+     * @param {{ isYou: boolean, name: string|null, canStart: boolean, startLabel?: string }} model.host
      */
     function render(model) {
       game = model.game;
@@ -464,7 +470,9 @@ window.TableView = (() => {
     /** @param {{ pitch: number, yaw: number }} next */
     function setView(next) {
       view = next;
-      world.style.transform = `translateZ(${LENS}px) rotateX(${-view.pitch}deg) rotateY(${view.yaw}deg)`;
+      const camera = `translateZ(${LENS}px) rotateX(${-view.pitch}deg) rotateY(${view.yaw}deg)`;
+      tableWorld.style.transform = camera;
+      world.style.transform = camera;
       room.style.transform = `translateY(${-LENS * Math.tan(view.pitch * RAD)}px)`;
       const nextDrop = handDropFor(view);
       if (Math.abs(nextDrop - drop) > 0.2) {
@@ -476,7 +484,7 @@ window.TableView = (() => {
       drop = nextDrop;
       fan.style.transform = `translateY(${drop * 112}px) rotateX(${drop * 28}deg)`;
       for (const seat of seats) {
-        const behind = Math.abs(seat.yaw - view.yaw) > BEHIND;
+        const behind = Math.abs(seat.yaw - view.yaw) > halfFov + SEAT_REACH;
         if (behind !== seat.behind) {
           seat.behind = behind;
           seat.el.hidden = behind;

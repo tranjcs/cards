@@ -31,6 +31,12 @@ const Events = Object.freeze({
   VOTE_KICK_HOST: 'vote-kick-host',
   DRAW_FROM_PLAYER: 'draw-from-player',
   DRAW_FROM_PILE: 'draw-from-pile',
+  PLAY_CARDS: 'play-cards',
+  PASS: 'pass',
+  ASK: 'ask', // Go Fish: ask a player for a rank
+  GO_FISH: 'go-fish', // Go Fish: draw when nobody can be asked
+  NIGHT_PICK: 'night-pick', // Mafia: choose who to kill, protect, investigate or suspect
+  DAY_VOTE: 'day-vote', // Mafia: vote someone out (or nobody)
   ACTIVE: 'active', // heartbeat: someone is using this tab
 });
 
