@@ -1,4 +1,4 @@
-/* global io, CardView, HandArranger */
+/* global io, CardView, HandArranger, MafiaView */
 'use strict';
 
 (() => {
@@ -19,13 +19,16 @@
     PASS: 'pass',
     ASK: 'ask',
     GO_FISH: 'go-fish',
+    NIGHT_PICK: 'night-pick',
+    DAY_VOTE: 'day-vote',
     ACTIVE: 'active',
   };
-  const GameType = { OLD_MAID: 'old-maid', PUSOY_DOS: 'pusoy-dos', GO_FISH: 'go-fish' };
+  const GameType = { OLD_MAID: 'old-maid', PUSOY_DOS: 'pusoy-dos', GO_FISH: 'go-fish', MAFIA: 'mafia' };
   const SETTINGS_HINTS = {
     [GameType.OLD_MAID]: "Old Maid uses the 52-card deck minus the Q♣. Cards that aren't dealt form the draw pile.",
     [GameType.PUSOY_DOS]: 'Pusoy Dos is for 2 to 4 players: 13 cards each (17 with three). 3 is low, 2 is high.',
     [GameType.GO_FISH]: 'Go Fish uses the full deck: 7 cards each, or 5 with four or more players. The rest form the pile.',
+    [GameType.MAFIA]: 'Talk in person or on a call: the app deals the roles, runs the night and counts the votes.',
   };
   const RANK_PLURALS = { A: 'Aces', J: 'Jacks', Q: 'Queens', K: 'Kings', 6: 'Sixes' };
   const rankPlural = (rank) => RANK_PLURALS[rank] ?? `${rank}s`;
@@ -42,6 +45,8 @@
   const HEARTBEAT_MS = 60 * 1000;
   const TOAST_MS = 3500;
   const DEAL_ALL = 0;
+  const AUTO_MAFIA = 0;
+  const DAY_MINUTES = [1, 2, 3, 5, 7, 10];
 
   // sessionStorage is per tab, so each tab is its own player. It can throw in
   // private windows or with storage blocked; the game works without it.
@@ -108,6 +113,11 @@
     hostControls: $('host-controls'),
     gameType: $('game-type'),
     cardsPerPlayerField: $('cards-per-player-field'),
+    mafiaOptions: $('mafia-options'),
+    mafiaCount: $('mafia-count'),
+    mafiaDoctor: $('mafia-doctor'),
+    mafiaDetective: $('mafia-detective'),
+    dayMinutes: $('day-minutes'),
     settingsHint: $('settings-hint'),
     rules: document.querySelectorAll('.rules[data-game]'),
     cardsPerPlayer: $('cards-per-player'),
@@ -149,6 +159,22 @@
     return el;
   }
 
+  /** Replaces a <select>'s options with [value, text] pairs and selects `value`. */
+  function fillSelect(select, options, value) {
+    select.replaceChildren(...options.map(([optionValue, text]) => {
+      const option = make('option', '', text);
+      option.value = String(optionValue);
+      return option;
+    }));
+    select.value = String(value);
+  }
+
+  /** "45s", or "2:05" from a minute up. */
+  function formatSeconds(ms) {
+    const seconds = Math.ceil(ms / 1000);
+    return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  }
+
   /** Lays cards out as a fan by giving each its index and the count. */
   function fan(cards) {
     cards.forEach((card, index) => {
@@ -170,8 +196,9 @@
     const deadline = Date.now() + game.turnRemainingMs;
     const tick = () => {
       const remaining = Math.max(0, deadline - Date.now());
-      const who = game.isYourTurn ? 'Your turn' : `${game.turn}'s turn`;
-      ui.timer.textContent = `${who} · ${Math.ceil(remaining / 1000)}s`;
+      let who = game.isYourTurn ? 'Your turn' : `${game.turn}'s turn`;
+      if (game.type === GameType.MAFIA) who = MafiaView.timerLabel(game);
+      ui.timer.textContent = `${who} · ${formatSeconds(remaining)}`;
       ui.timerFill.style.width = `${(remaining / game.turnTimeoutMs) * 100}%`;
       ui.timerFill.classList.toggle('turn-timer__fill--low', remaining < 5000);
       const ring = ui.seats.querySelector('.seat--turn .seat__ring');
@@ -195,6 +222,7 @@
     }
     if (game.type === GameType.PUSOY_DOS) return pusoyStatusText(state);
     if (game.type === GameType.GO_FISH) return goFishStatusText(game);
+    if (game.type === GameType.MAFIA) return MafiaView.statusText(game);
     if (phase === Phase.FINISHED) {
       if (!game.result.loser) return 'Game over: not enough players.';
       return game.result.youLost ? "You're stuck with the Old Maid!" : `${game.result.loser} is stuck with the Old Maid!`;
@@ -240,6 +268,7 @@
   // ---- table -------------------------------------------------------------
 
   function seatBadge(seat) {
+    if (seat.badge !== undefined) return seat.badge;
     if (seat.isHost) return 'host';
     if (seat.isLoser) return 'old maid';
     if (seat.isWinner) return 'winner';
@@ -281,10 +310,13 @@
       li.classList.toggle('seat--loser', Boolean(seat.isLoser));
       li.classList.toggle('seat--winner', Boolean(seat.isWinner));
       li.classList.toggle('seat--passed', Boolean(seat.hasPassed));
+      li.classList.toggle('seat--dead', Boolean(seat.isDead));
 
+      // Games without a hand to count (Mafia's single role card) say how many cards to show face down.
+      const faceDown = seat.faceDown ?? seat.cardCount ?? 0;
       const cards = seat.hand
         ? seat.hand.map((card) => CardView.face(card, 'card--mini'))
-        : Array.from({ length: Math.min(seat.cardCount ?? 0, 7) }, () => CardView.back({ extraClass: 'card--mini' }));
+        : Array.from({ length: Math.min(faceDown, 7) }, () => CardView.back({ extraClass: 'card--mini' }));
       const cardFan = make('div', 'seat__fan');
       cardFan.append(...fan(cards));
 
@@ -298,6 +330,7 @@
       if (seat.cardCount !== undefined) {
         chip.appendChild(make('span', 'seat__count', `${seat.cardCount} ${seat.cardCount === 1 ? 'card' : 'cards'}`));
       }
+      if (seat.note) chip.appendChild(make('span', 'seat__count', seat.note));
       if (seat.books) {
         const books = seat.books.length ? `: ${seat.books.join(' ')}` : '';
         chip.appendChild(make('span', 'seat__books', `${seat.books.length} ${seat.books.length === 1 ? 'book' : 'books'}${books}`));
@@ -402,7 +435,7 @@
 
   /** Re-renders just the hand (after a local change such as rearranging). */
   function renderHandOnly(game) {
-    if (!game) return;
+    if (!game || game.type === GameType.MAFIA) return;
     if (game.type === GameType.PUSOY_DOS) renderPusoyHand(game);
     else renderHand(game);
   }
@@ -497,6 +530,12 @@
       ui.result.textContent = goFishResultText(game.result);
       return;
     }
+    if (game.type === GameType.MAFIA) {
+      const { text, lost } = MafiaView.result(game);
+      ui.result.classList.toggle('result--lost', lost);
+      ui.result.textContent = text;
+      return;
+    }
     ui.result.classList.toggle('result--lost', game.result.youLost);
     ui.result.textContent = game.result.loser
       ? (game.result.youLost ? 'You lost — you hold the Old Maid.' : `${game.result.loser} holds the Old Maid.`)
@@ -517,17 +556,30 @@
       ui.hand.closest('.hand-wrap').hidden = true;
       ui.ask.hidden = true;
       ui.result.hidden = true;
+      MafiaView.render(null);
       renderList(ui.log, []);
       return;
     }
     const pusoy = game.type === GameType.PUSOY_DOS;
-    renderSeats(game.seats);
-    renderTurnArrow(game.seats, !game.result);
+    const mafia = game.type === GameType.MAFIA;
+    const seats = mafia ? MafiaView.seats(game) : game.seats;
+    renderSeats(seats);
+    renderTurnArrow(seats, !game.result);
     renderTimer(game);
-    ui.piles.hidden = pusoy;
-    ui.lastDraw.hidden = pusoy;
+    ui.piles.hidden = pusoy || mafia;
+    ui.lastDraw.hidden = pusoy || mafia;
     ui.trick.hidden = !pusoy;
-    if (pusoy) {
+    MafiaView.render(mafia ? game : null, {
+      onPick: (publicId) => socket.emit(Events.NIGHT_PICK, publicId),
+      onVote: (publicId) => socket.emit(Events.DAY_VOTE, publicId),
+    });
+    if (mafia) {
+      // Each player's one card is their role: shown below the table, not as a hand.
+      ui.pick.hidden = true;
+      ui.ask.hidden = true;
+      ui.playControls.hidden = true;
+      ui.hand.closest('.hand-wrap').hidden = true;
+    } else if (pusoy) {
       ui.pick.hidden = true;
       ui.ask.hidden = true;
       renderTrick(game);
@@ -584,7 +636,20 @@
     ui.gameType.value = settings.game;
     ui.gameType.disabled = playing;
     ui.cardsPerPlayerField.hidden = settings.game !== GameType.OLD_MAID;
+    ui.mafiaOptions.hidden = settings.game !== GameType.MAFIA;
+    ui.mafiaOptions.disabled = playing;
     ui.settingsHint.textContent = SETTINGS_HINTS[settings.game] ?? '';
+
+    const mafiaCounts = [[AUTO_MAFIA, `Auto: ${settings.autoMafia} for ${state.members.length} ${state.members.length === 1 ? 'player' : 'players'}`]];
+    for (let n = 1; n <= settings.maxMafia; n += 1) mafiaCounts.push([n, String(n)]);
+    if (settings.mafiaCount > settings.maxMafia) {
+      mafiaCounts.push([settings.mafiaCount, `${settings.mafiaCount} (capped to ${settings.maxMafia})`]);
+    }
+    fillSelect(ui.mafiaCount, mafiaCounts, settings.mafiaCount);
+    ui.mafiaDoctor.checked = settings.doctor;
+    ui.mafiaDetective.checked = settings.detective;
+    const minutes = [...new Set([...DAY_MINUTES, settings.dayMinutes])].sort((a, b) => a - b);
+    fillSelect(ui.dayMinutes, minutes.map((n) => [n, `${n} min`]), settings.dayMinutes);
 
     const options = [[DEAL_ALL, 'All cards (classic)']];
     for (let n = 1; n <= settings.maxCardsPerPlayer; n += 1) options.push([n, String(n)]);
@@ -602,7 +667,9 @@
 
     ui.start.hidden = playing;
     ui.start.disabled = !state.canStart;
-    ui.start.textContent = phase === Phase.FINISHED ? 'Play again' : 'Start game';
+    // "Play again" only if it's the same game; the host may have picked another.
+    const rematch = phase === Phase.FINISHED && state.game.type === settings.game;
+    ui.start.textContent = rematch ? 'Play again' : 'Start game';
     ui.end.hidden = !state.game || playing;
   }
 
@@ -675,6 +742,18 @@
   });
   ui.cardsPerPlayer.addEventListener('change', () => {
     socket.emit(Events.UPDATE_SETTINGS, { cardsPerPlayer: Number(ui.cardsPerPlayer.value) });
+  });
+  ui.mafiaCount.addEventListener('change', () => {
+    socket.emit(Events.UPDATE_SETTINGS, { mafiaCount: Number(ui.mafiaCount.value) });
+  });
+  ui.mafiaDoctor.addEventListener('change', () => {
+    socket.emit(Events.UPDATE_SETTINGS, { doctor: ui.mafiaDoctor.checked });
+  });
+  ui.mafiaDetective.addEventListener('change', () => {
+    socket.emit(Events.UPDATE_SETTINGS, { detective: ui.mafiaDetective.checked });
+  });
+  ui.dayMinutes.addEventListener('change', () => {
+    socket.emit(Events.UPDATE_SETTINGS, { dayMinutes: Number(ui.dayMinutes.value) });
   });
   ui.hostControls.addEventListener('submit', (event) => {
     event.preventDefault();

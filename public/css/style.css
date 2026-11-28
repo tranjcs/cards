@@ -154,6 +154,15 @@ body {
 
 [hidden] { display: none !important; }
 
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 svg { display: block; fill: currentColor; }
 
 .layout {
@@ -533,6 +542,10 @@ svg { display: block; fill: currentColor; }
 .host-controls .field__label { color: var(--felt-ink); }
 .host-controls .hint { color: var(--felt-ink); opacity: 0.8; margin: 0; font-size: 0.8125rem; }
 .host-controls .actions { justify-content: center; margin-top: 0; }
+.options { display: grid; gap: 12px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.checks { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 16px; }
+.check { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 0.875rem; color: var(--felt-ink); }
+.check input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .setup__waiting { margin: 0; font-weight: 700; }
 
 .center {
@@ -622,6 +635,9 @@ svg { display: block; fill: currentColor; }
 .seat--safe .seat__badge, .seat--winner .seat__badge { background: var(--safe); color: #082a16; }
 .seat--loser .seat__badge { background: var(--lost); color: #3a1a00; }
 .seat--passed .seat__badge { background: var(--chip-bg); color: var(--chip-fg); }
+.seat--dead .seat__avatar { filter: grayscale(1) brightness(0.7); }
+.seat--dead .seat__name { text-decoration: line-through; }
+.seat--dead .seat__badge { background: var(--chip-bg); color: var(--chip-fg); }
 
 /* Each seat's cards sit between the player and the table centre, facing in. */
 .seat__fan {
@@ -733,6 +749,56 @@ button.pile__stack:disabled { cursor: default; }
 .ask__label { margin: 0; font-size: 0.75rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 .ask__options { display: flex; flex-wrap: wrap; gap: 8px; }
 .ask__option[aria-pressed="true"] { color: var(--accent); box-shadow: var(--inset-sm), inset 0 0 0 1.5px var(--accent-soft); background: var(--bg); }
+
+/* Mafia ------------------------------------------------------------------ */
+
+/* Night darkens the felt; day leaves it as it is. */
+.table[data-mafia-stage="night"] .felt {
+  background: radial-gradient(ellipse at 50% 40%, #4a4f8f, #23264f);
+  color: rgba(236, 238, 255, 0.92);
+}
+.table[data-mafia-stage="night"] .felt::before { border-color: rgba(255, 255, 255, 0.12); }
+
+.mafia-news {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  max-width: min(360px, 100%);
+  text-align: center;
+}
+.mafia-news__stage {
+  margin: 0;
+  padding: 2px 12px;
+  border-radius: 999px;
+  background: var(--chip-bg);
+  color: var(--turn);
+  font-size: 0.8125rem;
+  font-weight: 800;
+}
+.mafia-news__headline { margin: 0; font-weight: 800; line-height: 1.3; }
+.mafia-news__setup { margin: 0; font-size: 0.75rem; opacity: 0.8; }
+
+.mafia-act .ask__group { width: 100%; }
+.mafia-act__prompt { margin: 0; font-weight: 700; }
+.mafia-act__list { margin: 0; padding-left: 18px; font-size: 0.8125rem; color: var(--muted); }
+
+.mafia-role {
+  width: min(100%, 960px);
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  background: linear-gradient(145deg, var(--surface-hi), var(--surface-lo));
+  box-shadow: var(--raised-sm);
+}
+.mafia-role__card { flex: none; }
+.mafia-role__text { display: grid; gap: 4px; min-width: 0; }
+.mafia-role__name { margin: 0; font-size: 1.125rem; }
+.mafia-role__help { margin: 0; color: var(--muted); font-size: 0.875rem; }
+.mafia-role__notes { margin: 4px 0 0; padding-left: 18px; font-size: 0.875rem; }
+.mafia-role__found { color: var(--danger); font-weight: 800; }
 
 /* Fans: cards overlap along an arc. JS sets --i (index) and --n (count). */
 .fan {

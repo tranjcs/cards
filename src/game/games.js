@@ -3,6 +3,7 @@
 const { OldMaidGame } = require('./OldMaidGame');
 const { PusoyDosGame } = require('./PusoyDosGame');
 const { GoFishGame } = require('./GoFishGame');
+const { MafiaGame } = require('./MafiaGame');
 const { GameType } = require('./GameSettings');
 
 /**
@@ -13,9 +14,13 @@ const GAMES = Object.freeze({
   [GameType.OLD_MAID]: { title: 'Old Maid', Game: OldMaidGame },
   [GameType.PUSOY_DOS]: { title: 'Pusoy Dos', Game: PusoyDosGame },
   [GameType.GO_FISH]: { title: 'Go Fish', Game: GoFishGame },
+  [GameType.MAFIA]: { title: 'Mafia', Game: MafiaGame },
 });
 
-/** @param {string} type @returns {{ title: string, Game: typeof OldMaidGame | typeof PusoyDosGame | typeof GoFishGame }} */
+/**
+ * @param {string} type
+ * @returns {{ title: string, Game: typeof OldMaidGame | typeof PusoyDosGame | typeof GoFishGame | typeof MafiaGame }}
+ */
 function gameFor(type) {
   return GAMES[type];
 }
