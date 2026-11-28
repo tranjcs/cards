@@ -71,12 +71,6 @@
               </div>
 
               <p id="last-draw" class="last-draw" aria-live="polite"></p>
-
-              <div id="mafia-news" class="mafia-news" hidden>
-                <p id="mafia-stage" class="mafia-news__stage"></p>
-                <p id="mafia-headline" class="mafia-news__headline" aria-live="polite"></p>
-                <p id="mafia-setup" class="mafia-news__setup"></p>
-              </div>
             </div>
 
             <div id="setup" class="setup" hidden>
@@ -89,21 +83,6 @@
                   <span class="field__label">Cards per player</span>
                   <select id="cards-per-player" class="field__input"></select>
                 </label>
-                <fieldset id="mafia-options" class="options" hidden>
-                  <legend class="visually-hidden">Mafia options</legend>
-                  <label class="field">
-                    <span class="field__label">Mafia members</span>
-                    <select id="mafia-count" class="field__input"></select>
-                  </label>
-                  <div class="checks">
-                    <label class="check"><input id="mafia-doctor" type="checkbox"> Doctor (Q♥)</label>
-                    <label class="check"><input id="mafia-detective" type="checkbox"> Detective (K♠)</label>
-                  </div>
-                  <label class="field">
-                    <span class="field__label">Day length</span>
-                    <select id="day-minutes" class="field__input"></select>
-                  </label>
-                </fieldset>
                 <p id="settings-hint" class="hint"></p>
                 <div class="actions">
                   <button id="start" type="submit" class="button button--go">Start game</button>
@@ -125,24 +104,6 @@
         <div class="ask__group">
           <p class="ask__label">For which rank?</p>
           <div id="ask-ranks" class="ask__options"></div>
-        </div>
-      </div>
-
-      <div id="mafia-act" class="ask mafia-act" hidden>
-        <div class="ask__group">
-          <p id="mafia-prompt" class="mafia-act__prompt"></p>
-          <div id="mafia-choices" class="ask__options"></div>
-          <ul id="mafia-team" class="mafia-act__list" aria-label="Your team's picks" hidden></ul>
-          <ul id="mafia-votes" class="mafia-act__list" aria-label="Votes so far" hidden></ul>
-        </div>
-      </div>
-
-      <div id="mafia-role" class="mafia-role" hidden>
-        <div id="mafia-role-card" class="mafia-role__card"></div>
-        <div class="mafia-role__text">
-          <h2 id="mafia-role-name" class="mafia-role__name"></h2>
-          <p id="mafia-role-help" class="mafia-role__help"></p>
-          <ul id="mafia-notes" class="mafia-role__notes" aria-label="What you've learned" hidden></ul>
         </div>
       </div>
 
@@ -219,17 +180,6 @@
       </ul>
     </details>
 
-    <details class="rules" data-game="mafia" hidden>
-      <summary>How to play Mafia</summary>
-      <ul>
-        <li>4 to 20 players. There's no chat: talk in person or on a call, and the app deals the roles, runs the night and counts the votes.</li>
-        <li>Everyone gets a secret card. An <strong>ace</strong> means you're <strong>Mafia</strong> (the Mafia know each other), the <strong>Q♥</strong> is the <strong>Doctor</strong>, the <strong>K♠</strong> is the <strong>Detective</strong>, and a number card is a <strong>Villager</strong>.</li>
-        <li><strong>At night</strong> everyone picks someone. The Mafia's choice is killed unless the Doctor protected them (never the same person two nights running). The Detective learns whether their pick is Mafia. Villagers' picks do nothing; they just hide who has a role.</li>
-        <li><strong>By day</strong>, talk it over and vote. The player with the most votes is out, unless it's a tie or "nobody" has as many votes. The cards of anyone who's out are shown.</li>
-        <li>The town wins when every Mafia member is out. The Mafia win once they match the town in number.</li>
-      </ul>
-    </details>
-
     <details class="log" open>
       <summary>Game log</summary>
       <ul id="log" class="log__list"></ul>
@@ -253,7 +203,6 @@
   <script src="/socket.io/socket.io.js"></script>
   <script src="/js/cards.js"></script>
   <script src="/js/handArranger.js"></script>
-  <script src="/js/mafia.js"></script>
   <script src="/js/client.js"></script>
 </body>
 </html>

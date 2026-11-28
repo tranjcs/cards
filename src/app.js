@@ -34,8 +34,6 @@ const ACTIONS = Object.freeze({
   [Events.PASS]: (room, id) => room.pass(id),
   [Events.ASK]: (room, id, request) => room.ask(id, request),
   [Events.GO_FISH]: (room, id) => room.goFish(id),
-  [Events.NIGHT_PICK]: (room, id, publicId) => room.nightPick(id, publicId),
-  [Events.DAY_VOTE]: (room, id, publicId) => room.dayVote(id, publicId),
 });
 
 /** Room.join refusals that end the connection, and the reason the client is shown. */

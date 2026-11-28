@@ -6,7 +6,6 @@ const { KickVote } = require('./KickVote');
 const { OldMaidGame } = require('../game/OldMaidGame');
 const { PusoyDosGame } = require('../game/PusoyDosGame');
 const { GoFishGame } = require('../game/GoFishGame');
-const { MafiaGame } = require('../game/MafiaGame');
 const { GameSettings } = require('../game/GameSettings');
 const { GAMES, gameFor } = require('../game/games');
 const { ActionError } = require('../errors');
@@ -22,8 +21,8 @@ const ACTIVITY_LIMIT = 5;
  * The single room everyone on the site joins.
  *
  * The first person in is the host; everyone else is a guest. When the host leaves,
- * the longest-connected guest becomes host. The host picks the game and its settings,
- * starts it and can kick anyone. Guests can vote to kick the host; it takes at least
+ * the longest-connected guest becomes host. The host picks the settings, starts the
+ * game and can kick anyone. Guests can vote to kick the host; it takes at least
  * `hostKickVotes` votes, counted once per IP address so one person with several tabs
  * can't outvote everyone. A kicked player's address can't rejoin for `kickBanMs`.
  * Everyone in the room when a game starts is dealt in (up to the game's maximum);
@@ -38,8 +37,7 @@ class Room {
    * @param {() => void} options.onChange
    * @param {(id: string, reason: string) => void} [options.onKick]
    * @param {number} [options.hostKickVotes] - votes needed to kick the host
-   * @param {number} [options.turnTimeoutMs] - turn time in turn-based games; a player who takes
-   *   longer gets a random move
+   * @param {number} [options.turnTimeoutMs] - a player who takes longer gets a random move
    * @param {number} [options.maxMembers] - room capacity
    * @param {number} [options.kickBanMs] - how long a kicked player's address is refused; 0 for never
    * @param {boolean} [options.oneVotePerAddress] - count host-kick votes per IP address, not per tab
@@ -69,10 +67,8 @@ class Room {
     /** @type {string|null} */
     this.hostId = null;
     this.settings = new GameSettings();
-    /** @type {OldMaidGame|PusoyDosGame|GoFishGame|MafiaGame|null} */
+    /** @type {OldMaidGame|PusoyDosGame|GoFishGame|null} */
     this.game = null;
-    /** Counts games started, so a new game always restarts the countdown. */
-    this.gamesStarted = 0;
     this.hostKickVote = new KickVote(hostKickVotes);
     this.names = new NameAllocator();
     this.publicIdCounter = 0;
@@ -82,10 +78,8 @@ class Room {
     this.activity = [];
     this.turnTimer = null;
     this.turnKey = null;
-    /** @type {number|null} Date.now() at which the current turn (or night, or day) times out */
+    /** @type {number|null} Date.now() at which the current turn times out */
     this.turnDeadline = null;
-    /** @type {number|null} how long the current countdown runs in total */
-    this.turnLimitMs = null;
   }
 
   get phase() {
@@ -141,7 +135,7 @@ class Room {
 
   /**
    * @param {string} id - must be the host
-   * @param {unknown} changes - untrusted, e.g. { game: 'mafia' } or { cardsPerPlayer: 7 }
+   * @param {unknown} changes - untrusted, e.g. { cardsPerPlayer: 7 }
    */
   updateSettings(id, changes) {
     this.assertHost(id);
@@ -158,10 +152,8 @@ class Room {
     if (this.phase === Phase.PLAYING) throw new ActionError('game-running', 'A game is already running.');
     const { title, Game } = gameFor(this.settings.game);
     const playerIds = this.memberIds.slice(0, Game.MAX_PLAYERS);
-    const game = new Game({ playerIds, settings: this.settings, rng: this.rng });
     this.departedNames.clear();
-    this.game = game;
-    this.gamesStarted += 1;
+    this.game = new Game({ playerIds, settings: this.settings, rng: this.rng });
     this.announce(`${this.nameOf(id)} started a game of ${title}.`);
     this.changed();
   }
@@ -181,7 +173,8 @@ class Room {
    */
   kick(id, targetPublicId) {
     this.assertHost(id);
-    const target = this.memberByPublicId(targetPublicId);
+    const target = [...this.members.values()].find((p) => p.publicId === targetPublicId);
+    if (!target) throw new ActionError('no-such-player', 'That player is no longer here.');
     if (target.id === id) throw new ActionError('kick-self', "You can't kick yourself.");
     // Players sharing the host's address (same household, or local testing) aren't
     // banned: the ban would lock out the host's own network too.
@@ -256,36 +249,14 @@ class Room {
     this.changed();
   }
 
-  /** Mafia. @param {string} id @param {unknown} targetPublicId - untrusted */
-  nightPick(id, targetPublicId) {
-    const game = this.requireGame(MafiaGame);
-    game.nightPick(id, this.memberByPublicId(targetPublicId).id);
-    this.changed();
-  }
-
-  /** Mafia. @param {string} id @param {unknown} targetPublicId - untrusted; null votes for nobody */
-  dayVote(id, targetPublicId) {
-    const game = this.requireGame(MafiaGame);
-    game.dayVote(id, targetPublicId === null ? null : this.memberByPublicId(targetPublicId).id);
-    this.changed();
-  }
-
   /** Plays for whoever ran out of time. */
   timeOutTurn() {
     const game = this.game;
     if (!game || game.isOver) return;
-    try {
-      // Turn-based games play a random move and say who for; Mafia ends the night or day.
-      const id = game.timeOut();
-      if (id) {
-        const move = game instanceof OldMaidGame ? 'a card was drawn' : 'a move was made';
-        this.announce(`${this.nameOf(id)} ran out of time; ${move} for them.`);
-      }
-    } catch (error) {
-      // A bug, not a player's doing. This runs from a timer, where a throw would crash the
-      // server; log it and leave the game as it is (the host can still end it).
-      console.error('Error timing out a turn:', error);
-    }
+    const id = game.currentPlayerId;
+    game.autoPlay(id);
+    const move = game instanceof OldMaidGame ? 'a card was drawn' : 'a move was made';
+    this.announce(`${this.nameOf(id)} ran out of time; ${move} for them.`);
     this.changed();
   }
 
@@ -299,7 +270,6 @@ class Room {
     const phase = this.phase;
     const { Game } = gameFor(this.settings.game);
     const playerCount = Math.min(this.members.size, OldMaidGame.MAX_PLAYERS);
-    const mafiaPlayerCount = Math.min(this.members.size, MafiaGame.MAX_PLAYERS);
     const seated = new Set(this.game ? this.game.playerIds : []);
 
     return {
@@ -316,8 +286,6 @@ class Room {
       settings: {
         ...this.settings.toJSON(),
         maxCardsPerPlayer: OldMaidGame.maxCardsPerPlayer(playerCount),
-        maxMafia: MafiaGame.maxMafia(mafiaPlayerCount),
-        autoMafia: MafiaGame.mafiaCountFor(mafiaPlayerCount),
       },
       games: Object.entries(GAMES).map(([type, { title, Game: G }]) => ({
         type,
@@ -334,14 +302,10 @@ class Room {
       },
       activity: [...this.activity],
       game: this.game && {
-        ...this.game.viewFor(
-          id,
-          (gameId) => this.nameOf(gameId),
-          (gameId) => this.members.get(gameId)?.publicId ?? null,
-        ),
+        ...this.game.viewFor(id, (gameId) => this.nameOf(gameId)),
         // Relative, so it doesn't depend on the client's clock being right.
         turnRemainingMs: this.turnDeadline ? Math.max(0, this.turnDeadline - Date.now()) : null,
-        turnTimeoutMs: this.turnLimitMs ?? this.turnTimeoutMs,
+        turnTimeoutMs: this.turnTimeoutMs,
       },
     };
   }
@@ -376,20 +340,19 @@ class Room {
     this.onChange();
   }
 
-  /** @private Restarts the countdown whenever the game moves to a new timed step (a turn, a night...). */
+  /** @private Restarts the countdown whenever the turn moves on. */
   syncTurnTimer() {
-    const step = this.game?.timerKey ?? null;
-    if (step === null) {
+    const game = this.game;
+    if (!game || game.isOver) {
       this.stopTurnTimer();
       return;
     }
-    const key = `${this.gamesStarted}:${step}`;
+    const key = `${game.turnCount}:${game.currentPlayerId}`;
     if (key === this.turnKey) return;
     this.stopTurnTimer();
     this.turnKey = key;
-    this.turnLimitMs = this.game.timeLimitMs ?? this.turnTimeoutMs;
-    this.turnDeadline = Date.now() + this.turnLimitMs;
-    this.turnTimer = setTimeout(() => this.timeOutTurn(), this.turnLimitMs);
+    this.turnDeadline = Date.now() + this.turnTimeoutMs;
+    this.turnTimer = setTimeout(() => this.timeOutTurn(), this.turnTimeoutMs);
     this.turnTimer.unref?.(); // a pending turn shouldn't keep the process alive on shutdown
   }
 
@@ -399,12 +362,11 @@ class Room {
     this.turnTimer = null;
     this.turnKey = null;
     this.turnDeadline = null;
-    this.turnLimitMs = null;
   }
 
   /**
    * @private
-   * @template {typeof OldMaidGame | typeof PusoyDosGame | typeof GoFishGame | typeof MafiaGame} G
+   * @template {typeof OldMaidGame | typeof PusoyDosGame | typeof GoFishGame} G
    * @param {G} Game - the game the action belongs to
    * @returns {InstanceType<G>}
    */
@@ -412,13 +374,6 @@ class Room {
     if (!this.game) throw new ActionError('no-game', 'No game is running.');
     if (!(this.game instanceof Game)) throw new ActionError('wrong-game', "That move isn't part of this game.");
     return /** @type {InstanceType<G>} */ (this.game);
-  }
-
-  /** @private @param {unknown} publicId - untrusted @returns {Player} */
-  memberByPublicId(publicId) {
-    const player = [...this.members.values()].find((p) => p.publicId === publicId);
-    if (!player) throw new ActionError('no-such-player', 'That player is no longer here.');
-    return player;
   }
 
   /** @private */

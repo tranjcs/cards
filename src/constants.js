@@ -35,8 +35,6 @@ const Events = Object.freeze({
   PASS: 'pass',
   ASK: 'ask', // Go Fish: ask a player for a rank
   GO_FISH: 'go-fish', // Go Fish: draw when nobody can be asked
-  NIGHT_PICK: 'night-pick', // Mafia: choose who to kill, protect, investigate or suspect
-  DAY_VOTE: 'day-vote', // Mafia: vote someone out (or nobody)
   ACTIVE: 'active', // heartbeat: someone is using this tab
 });
 
