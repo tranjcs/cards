@@ -14,7 +14,12 @@ window.LookControls = (() => {
   const DRAG_DEG_PER_PX = 0.11; // per scene pixel
   const DRAG_THRESHOLD_PX = 8;
   const KEY_STEP_DEG = 6;
-  const SENSOR_SMOOTHING = 0.35; // share of each new reading that's kept
+  // How the phone's tilt maps to the view's. A hand holding a phone wobbles, so the view
+  // ignores small wobbles around the resting angle, tilts less than the phone does, and
+  // follows the sensor smoothly instead of jumping with every reading.
+  const TILT_GAIN = 0.6; // degrees the view tilts per degree the phone tilts
+  const TILT_DEADZONE = 2; // degrees either side of the resting angle that don't tilt the view
+  const SENSOR_SMOOTHING_S = 0.15; // how quickly the view catches up with the sensor
   const EASE_PER_SECOND = 7;
   const SENSOR_WAIT_MS = 1000;
   // A phone lying flat when the view opens starts out looking at the table, not at the floor.
@@ -27,6 +32,10 @@ window.LookControls = (() => {
    */
 
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const smoothstep = (lo, hi, v) => {
+    const t = clamp((v - lo) / (hi - lo), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
   /** Wraps an angle into -180..180. */
   const wrap = (deg) => ((((deg + 180) % 360) + 360) % 360) - 180;
 
@@ -56,13 +65,25 @@ window.LookControls = (() => {
     // The view looks out of the back of the phone, with "up" at the top of the screen as held.
     const forward = out.map((v) => -v);
     const up = right.map((v, i) => Math.sin(t) * v + Math.cos(t) * top[i]);
-    // Looking down, forward's heading gets unstable as the phone lies flat, while the
-    // screen's up leans the same way and takes over. Mix it in as the phone tips down.
-    const down = Math.max(0, -forward[2]);
+    // The heading comes from where the camera points, which ignores the phone being turned
+    // like a steering wheel. As the phone lies flat that direction fades away, so the top of
+    // the screen, which then points the same way, takes over.
+    const flat = smoothstep(0.75, 0.97, Math.max(0, -forward[2]));
+    const lean = (v, weight) => {
+      const length = Math.hypot(v[0], v[1]);
+      return length > 1e-6 ? [(v[0] / length) * weight, (v[1] / length) * weight] : [0, 0];
+    };
+    const [fx, fy] = lean(forward, 1 - flat);
+    const [ux, uy] = lean(up, flat);
     return {
       pitch: Math.asin(clamp(-forward[2], -1, 1)) / RAD,
-      heading: Math.atan2(forward[0] + up[0] * down, forward[1] + up[1] * down) / RAD,
+      heading: Math.atan2(fx + ux, fy + uy) / RAD,
     };
+  }
+
+  /** How far the view tilts when the phone tilts `deg` from its resting angle. */
+  function tiltFrom(deg) {
+    return Math.sign(deg) * Math.max(0, Math.abs(deg) - TILT_DEADZONE) * TILT_GAIN;
   }
 
   /**
@@ -76,7 +97,7 @@ window.LookControls = (() => {
   function create(surface, { limits, sceneScale = () => 1, onChange, onMotion }) {
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     const sensor = { reading: null, base: null, rebase: true };
-    const motion = { pitch: 0, yaw: 0 }; // from the sensor, relative to its base
+    const motion = { pitch: 0, yaw: 0 }; // from the sensor, relative to its base, smoothed
     const offset = { pitch: 0, yaw: 0 }; // from dragging, keys and taps
     const target = { pitch: 0, yaw: 0 }; // where `offset` is easing to
     /** @type {View|null} */
@@ -115,26 +136,18 @@ window.LookControls = (() => {
       const { alpha, beta, gamma } = event;
       if (![alpha, beta, gamma].every(Number.isFinite)) return; // no sensor: some browsers send nulls
       const now = aim(alpha, beta, gamma, screenAngle());
-      const last = sensor.reading;
-      sensor.reading = last
-        ? {
-          pitch: last.pitch + (now.pitch - last.pitch) * SENSOR_SMOOTHING,
-          heading: wrap(last.heading + wrap(now.heading - last.heading) * SENSOR_SMOOTHING),
-        }
-        : now;
-      const rebased = sensor.rebase;
-      if (rebased) {
+      if (sensor.rebase) {
         sensor.rebase = false;
-        sensor.base = { pitch: Math.min(sensor.reading.pitch, MAX_BASE_PITCH), heading: sensor.reading.heading };
+        sensor.base = { pitch: Math.min(now.pitch, MAX_BASE_PITCH), heading: now.heading };
       }
-      const before = { ...motion };
-      motion.pitch = sensor.reading.pitch - sensor.base.pitch;
-      motion.yaw = wrap(sensor.reading.heading - sensor.base.heading);
-      if (rebased) {
+      const reading = { pitch: tiltFrom(now.pitch - sensor.base.pitch), yaw: wrap(now.heading - sensor.base.heading) };
+      if (!sensor.reading || sensor.base !== sensor.reading.base) {
         // A new base would make the view jump; hold it still and let the offset ease it over.
-        offset.pitch += before.pitch - motion.pitch;
-        offset.yaw += before.yaw - motion.yaw;
+        offset.pitch += motion.pitch - reading.pitch;
+        offset.yaw += motion.yaw - reading.yaw;
+        Object.assign(motion, { pitch: reading.pitch, yaw: reading.yaw });
       }
+      sensor.reading = { ...reading, base: sensor.base };
       setMotionState('on');
     }
 
@@ -142,6 +155,11 @@ window.LookControls = (() => {
       frameId = requestAnimationFrame(frame);
       const dt = lastFrame ? Math.min(0.05, (time - lastFrame) / 1000) : 0;
       lastFrame = time;
+      if (sensor.reading) {
+        const k = 1 - Math.exp(-dt / SENSOR_SMOOTHING_S);
+        motion.pitch += (sensor.reading.pitch - motion.pitch) * k;
+        motion.yaw = wrap(motion.yaw + wrap(sensor.reading.yaw - motion.yaw) * k);
+      }
       if (!drag?.moved) {
         const k = reduceMotion.matches ? 1 : 1 - Math.exp(-dt * EASE_PER_SECOND);
         offset.pitch += (target.pitch - offset.pitch) * k;
@@ -276,5 +294,5 @@ window.LookControls = (() => {
     };
   }
 
-  return { create, aim };
+  return { create, aim, tiltFrom };
 })();
