@@ -1,4 +1,4 @@
-/* global io, CardView */
+/* global io, CardView, TableView, LookControls */
 'use strict';
 
 (() => {
@@ -26,6 +26,7 @@
     'too-many-connections': 'Too many tabs are open from your network. Close one and rejoin.',
   };
   const NAME_KEY = 'cards:name';
+  const VIEW_KEY = 'cards:view';
   const HEARTBEAT_MS = 60 * 1000;
   const TOAST_MS = 3500;
   const DEAL_ALL = 0;
@@ -38,6 +39,17 @@
     },
     set(value) {
       try { sessionStorage.setItem(NAME_KEY, value); } catch { /* ignore */ }
+    },
+  };
+
+  // Whether a phone held sideways shows the table view or the flat layout. Kept per
+  // browser; without storage the table view is used.
+  const viewPreference = {
+    get() {
+      try { return localStorage.getItem(VIEW_KEY); } catch { return null; }
+    },
+    set(value) {
+      try { localStorage.setItem(VIEW_KEY, value); } catch { /* ignore */ }
     },
   };
 
@@ -78,6 +90,8 @@
     kicked: $('kicked'),
     kickedMessage: $('kicked-message'),
     rejoin: $('rejoin'),
+    viewTable: $('view-table'),
+    tableView: $('table-view'),
   };
 
   /** Creates an element with a class and optional text. */
@@ -102,7 +116,10 @@
     const running = game && !game.result && game.turnRemainingMs !== null;
     ui.timer.hidden = !running;
     ui.timerFill.parentElement.hidden = !running;
-    if (!running) return;
+    if (!running) {
+      tableView.setTimer(null);
+      return;
+    }
     const deadline = Date.now() + game.turnRemainingMs;
     const tick = () => {
       const remaining = Math.max(0, deadline - Date.now());
@@ -110,6 +127,7 @@
       ui.timer.textContent = `${who} · ${Math.ceil(remaining / 1000)}s`;
       ui.timerFill.style.width = `${(remaining / game.turnTimeoutMs) * 100}%`;
       ui.timerFill.classList.toggle('turn-timer__fill--low', remaining < 5000);
+      tableView.setTimer(remaining / game.turnTimeoutMs, remaining < 5000);
       if (remaining === 0) clearInterval(timerInterval);
     };
     tick();
@@ -210,13 +228,17 @@
     }
   }
 
+  function resultText(result) {
+    if (!result) return '';
+    if (!result.loser) return 'Game over: everyone else left.';
+    return result.youLost ? 'You lost — you hold the Old Maid! 👵' : `${result.loser} holds the Old Maid! 👵`;
+  }
+
   function renderResult(game) {
     ui.result.hidden = !game.result;
     if (!game.result) return;
     ui.result.classList.toggle('result--lost', game.result.youLost);
-    ui.result.textContent = game.result.loser
-      ? (game.result.youLost ? 'You lost — you hold the Old Maid! 👵' : `${game.result.loser} holds the Old Maid! 👵`)
-      : 'Game over: everyone else left.';
+    ui.result.textContent = resultText(game.result);
   }
 
   function renderTable(state) {
@@ -294,6 +316,65 @@
     ui.voteKick.setAttribute('aria-pressed', String(hostVote.youVoted));
   }
 
+  // ---- table view (phones held sideways) ----------------------------------------
+
+  const landscapePhone = window.matchMedia('(orientation: landscape) and (pointer: coarse) and (max-height: 500px)');
+  let latestState = null;
+  let tableOn = false;
+
+  const tableView = TableView.create(ui.tableView, {
+    take: (index) => socket.emit(Events.DRAW_FROM_PLAYER, index),
+    draw: () => socket.emit(Events.DRAW_FROM_PILE),
+    turnTo: (yaw) => look.turnTo(yaw),
+    handTap: (lowered) => look.setPose(lowered ? TableView.Pose.HAND : TableView.Pose.TABLE),
+    recenter: () => look.recenter(),
+    enableMotion: () => look.enableMotion(),
+    flat: () => {
+      viewPreference.set('flat');
+      syncTableView();
+    },
+    playAgain: () => socket.emit(Events.START_GAME),
+    backToLobby: () => socket.emit(Events.END_GAME),
+  });
+
+  const look = LookControls.create(tableView.surface, {
+    limits: TableView.LIMITS,
+    sceneScale: () => tableView.scale,
+    onChange: (view) => tableView.setView(view),
+    onMotion: (motion) => tableView.setMotion(motion),
+  });
+
+  /** Shows the table view to players on a phone held sideways, unless they chose the flat view. */
+  function syncTableView() {
+    const available = Boolean(landscapePhone.matches && latestState?.game?.isPlaying);
+    const on = available && viewPreference.get() !== 'flat';
+    ui.viewTable.hidden = !available || on;
+    if (on !== tableOn) {
+      tableOn = on;
+      ui.tableView.hidden = !on;
+      document.body.dataset.view = on ? 'table' : 'flat';
+      if (on) {
+        look.start();
+      } else {
+        look.stop();
+        tableView.closeLog();
+        tableView.exitFullscreen();
+      }
+    }
+    if (on) renderTableView(latestState);
+  }
+
+  function renderTableView(state) {
+    const { game } = state;
+    tableView.render({
+      game,
+      status: statusText(state),
+      lastDraw: lastDrawText(game.lastDraw),
+      result: resultText(game.result),
+      host: { isYou: state.you.isHost, name: state.host, canStart: state.canStart },
+    });
+  }
+
   // ---- render --------------------------------------------------------------
 
   function render(state) {
@@ -305,6 +386,8 @@
     renderHostControls(state);
     renderGuestControls(state);
     renderList(ui.activity, [...state.activity].reverse());
+    latestState = state;
+    syncTableView();
   }
 
   let toastTimer = null;
@@ -330,6 +413,11 @@
     if (!running || window.confirm('End the game for everyone?')) socket.emit(Events.END_GAME);
   });
   ui.voteKick.addEventListener('click', () => socket.emit(Events.VOTE_KICK_HOST));
+  ui.viewTable.addEventListener('click', () => {
+    viewPreference.set('table');
+    syncTableView();
+  });
+  landscapePhone.addEventListener('change', syncTableView);
   ui.rejoin.addEventListener('click', () => {
     ui.kicked.hidden = true;
     socket.connect();
@@ -340,7 +428,10 @@
     storage.set(state.you.name);
     render(state);
   });
-  socket.on(Events.ERROR, ({ message }) => showToast(message));
+  socket.on(Events.ERROR, ({ message }) => {
+    showToast(message);
+    tableView.clearPending();
+  });
   socket.on(Events.KICKED, ({ reason }) => {
     ui.kickedMessage.textContent = KICK_MESSAGES[reason] ?? 'You were removed from the room.';
     ui.kicked.hidden = false;
@@ -348,6 +439,7 @@
   socket.on('connect', () => { ui.status.textContent = 'Connected.'; });
   socket.on('disconnect', () => {
     ui.status.textContent = 'Disconnected. Reconnecting…';
+    tableView.setStatus('Disconnected. Reconnecting…');
     clearInterval(timerInterval);
   });
 

@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>Old Maid</title>
   <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/tableview.css">
 </head>
 <body>
   <main class="layout">
@@ -17,6 +18,7 @@
     <p id="status" class="status" role="status" aria-live="polite">Connecting…</p>
 
     <section id="table" class="panel table" aria-label="Card table" hidden>
+      <button id="view-table" type="button" class="button button--small view-switch" hidden>Table view</button>
       <div class="turn-timer" aria-hidden="true">
         <div id="timer-fill" class="turn-timer__fill"></div>
       </div>
@@ -90,6 +92,9 @@
     </details>
   </main>
 
+  <!-- Phones held sideways play from a first-person table instead (public/js/tableview.js). -->
+  <div id="table-view" hidden></div>
+
   <div id="toast" class="toast" role="alert" hidden></div>
 
   <div id="kicked" class="overlay" hidden>
@@ -101,6 +106,8 @@
 
   <script src="/socket.io/socket.io.js"></script>
   <script src="/js/cards.js"></script>
+  <script src="/js/look.js"></script>
+  <script src="/js/tableview.js"></script>
   <script src="/js/client.js"></script>
 </body>
 </html>

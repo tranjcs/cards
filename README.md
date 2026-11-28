@@ -61,6 +61,27 @@ Old Maid rules as implemented:
 5. Once the draw pile is empty, players with no cards are **safe**. The last player holding a
    card, the Old Maid, loses.
 
+### Playing on a phone held sideways
+
+On a phone in landscape, players get a first-person **table view** instead of the flat layout:
+
+- **Hold the phone up** and your hand fills the bottom of the screen, with the other players
+  across the table.
+- **Tilt it down a little** and your hand lowers to a strip, showing the draw pile and discards.
+- **Turn left or right** to see everyone else in their seats, clockwise in turn order. The next
+  player, the one you usually take from, sits on your left. On your turn they hold their cards out with a
+  "Take a card" tag; tap one, or tap the draw pile.
+
+The phone's motion sensor moves the view (iPhones ask for permission once, from a button);
+dragging and the arrow keys work too. **Recenter** makes however you're holding the phone
+count as looking straight ahead. The seat bar at the top shows where everyone sits; tap a
+number to turn to that player. **Flat view** switches back to the normal layout (remembered
+per browser), and a **Table view** button on the table switches again. Portrait, tablets,
+computers, people watching and the lobby always use the flat layout.
+
+It's plain DOM with CSS 3D transforms, so it needs no library and works under the strict
+Content-Security-Policy.
+
 If a player leaves mid-game, their cards go to the next player clockwise. The server is
 authoritative: it validates every action, and each client only ever receives its own hand
 (other players' cards are sent as counts).
@@ -200,8 +221,11 @@ scripts/
 public/
   index.html             Game page
   css/style.css          Styles (light/dark, phone layout)
+  css/tableview.css      Styles for the sideways-phone table view
   js/cards.js            Renders playing cards
   js/client.js           Browser client
+  js/look.js             Where the player is looking: motion sensor, dragging, arrow keys
+  js/tableview.js        First-person 3D table for phones held sideways (CSS 3D)
 test/                    Unit tests for every class, plus a Socket.IO integration test
 ```
 
