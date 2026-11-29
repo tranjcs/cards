@@ -485,6 +485,13 @@
   /** Card ids the player has picked to play. Kept across state updates. */
   let selected = new Set();
 
+  /** Picks or unpicks a card to play, up to MAX_PLAY_SIZE. */
+  function toggleSelected(id) {
+    if (selected.has(id)) selected.delete(id);
+    else if (selected.size < MAX_PLAY_SIZE) selected.add(id);
+    else showToast(`You can play at most ${MAX_PLAY_SIZE} cards.`);
+  }
+
   function renderTrick(game) {
     const { table } = game;
     ui.trick.hidden = false;
@@ -518,9 +525,7 @@
       selected: selected.has(card.id),
       disabled: Boolean(game.result),
       onClick: () => {
-        if (selected.has(card.id)) selected.delete(card.id);
-        else if (selected.size < MAX_PLAY_SIZE) selected.add(card.id);
-        else showToast(`You can play at most ${MAX_PLAY_SIZE} cards.`);
+        toggleSelected(card.id);
         renderPusoyHand(game);
       },
     }))));
@@ -740,11 +745,31 @@
     ask: (seat, rank) => socket.emit(Events.ASK, { seat, rank }),
     pick: (publicId) => socket.emit(Events.NIGHT_PICK, publicId),
     vote: (publicId) => socket.emit(Events.DAY_VOTE, publicId),
+    play: () => {
+      if (selected.size > 0) socket.emit(Events.PLAY_CARDS, [...selected]);
+    },
+    pass: () => socket.emit(Events.PASS),
+  };
+
+  /** Cards picked to play, shared with the normal layout so switching views keeps them. */
+  const tableSelection = {
+    has: (id) => selected.has(id),
+    get size() { return selected.size; },
+    toggle(id) {
+      toggleSelected(id);
+      renderHandOnly(lastState?.game);
+      renderTableView(lastState);
+    },
+    clear() {
+      selected.clear();
+      renderHandOnly(lastState?.game);
+      renderTableView(lastState);
+    },
   };
 
   /**
    * Shows players on a phone held sideways the table view, unless they chose the normal
-   * layout. Only games with a table (Old Maid, Go Fish, Mafia) and up to ten players have one.
+   * layout. Every game has one, for up to ten players (Mafia allows twenty: too many to seat).
    */
   function syncTableView() {
     const game = lastState?.game;
@@ -784,6 +809,8 @@
       lastDraw: lastDrawText(game),
       result: tableResult(game),
       act: tableMoves,
+      arrange: (cards) => arranger.arrange(cards),
+      selection: tableSelection,
       rankPlural,
       rerender: () => renderTableView(lastState),
       host: {

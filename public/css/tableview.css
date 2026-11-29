@@ -268,6 +268,12 @@ button.tv-pile:disabled { cursor: default; }
 }
 .tv-seat__hit:focus-visible { outline: 6px solid var(--accent); }
 
+/* The cards played this round, face up and overlapping, with who played them. */
+.tv-trick { display: grid; justify-items: center; gap: 14px; }
+.tv-trick__cards { display: flex; min-height: var(--card-h); }
+.tv-trick__cards .card + .card { margin-left: calc(var(--card-w) * -0.45); }
+.tv-trick__label { margin: 0; color: var(--felt-ink); font-size: 28px; font-weight: 800; white-space: nowrap; }
+
 /* Words on the felt when there are no piles, like "Night 2". */
 .tv-felt__title {
   margin: 0;
@@ -304,14 +310,19 @@ button.tv-pile:disabled { cursor: default; }
   height: 0;
   perspective: 900px;
   perspective-origin: 50% 0;
+  /* tableview.js sizes the cards to fill the screen when the hand is held up. */
   --card-w: 92px;
   --card-h: 131px;
 }
-.tv-hand--many { --card-w: 76px; --card-h: 108px; }
-.tv-hand__fan { position: absolute; left: 50%; bottom: 30px; width: 0; height: 0; }
+/* A point just below the bottom of the screen: the cards stand on it, and the hand shrinks into it. */
+.tv-hand__fan { position: absolute; left: 50%; width: 0; height: 0; }
 .tv-hand__fan--easing { transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1); }
-.tv-hand__card { position: absolute; left: calc(var(--card-w) / -2); bottom: 0; transform-origin: 50% 300%; }
-.tv-hand .card { box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35); cursor: pointer; }
+.tv-hand__card { position: absolute; left: calc(var(--card-w) / -2); bottom: 0; transform-origin: 50% 100%; }
+.tv-hand .card { box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35); cursor: pointer; }
+.tv-hand .card--selected {
+  translate: 0 calc(var(--card-h) * -0.1);
+  box-shadow: 0 0 0 5px var(--accent), 0 12px 28px rgba(0, 0, 0, 0.4);
+}
 .tv-card--fresh { animation: tv-arrive 1.6s cubic-bezier(0.2, 0.8, 0.2, 1); }
 @keyframes tv-arrive {
   0% { transform: translateY(-90px) scale(1.06); opacity: 0.4; box-shadow: 0 0 0 3px var(--turn); }
@@ -484,6 +495,8 @@ button.tv-pile:disabled { cursor: default; }
 .tv-actions__prompt { margin: 0; font-weight: 650; }
 .tv-actions__buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
 .tv-actions__buttons:empty { display: none; }
+.tv-actions__cards { display: flex; --card-w: 34px; --card-h: 48px; }
+.tv-actions__cards .card + .card { margin-left: -8px; }
 .tv-choice {
   padding: 7px 14px;
   border: 0;
@@ -495,6 +508,7 @@ button.tv-pile:disabled { cursor: default; }
   cursor: pointer;
 }
 .tv-choice[aria-pressed="true"] { background: var(--turn); color: var(--tv-ink); }
+.tv-choice:disabled { opacity: 0.45; cursor: default; }
 
 .tv-bottom-left {
   position: absolute;

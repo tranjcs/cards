@@ -38,7 +38,18 @@ function makeContext() {
       result: null,
       host: { isYou: true, name: 'Player 1', canStart: false },
       rankPlural: (rank) => `${rank}s`,
-      act: { take: record('take'), draw: record('draw'), goFish: record('goFish'), ask: record('ask'), pick: record('pick'), vote: record('vote') },
+      act: {
+        take: record('take'), draw: record('draw'), goFish: record('goFish'), ask: record('ask'),
+        pick: record('pick'), vote: record('vote'), play: record('play'), pass: record('pass'),
+      },
+      arrange: (cards) => [...cards].reverse(),
+      selection: {
+        picked: new Set(),
+        has(id) { return this.picked.has(id); },
+        get size() { return this.picked.size; },
+        toggle(id) { moves.push(['toggle', id]); },
+        clear() { moves.push(['clear']); },
+      },
       rerender: () => { counts.rerenders += 1; },
     },
   };
@@ -118,6 +129,62 @@ test('Go Fish: with nobody to ask, the pond is the move', () => {
   assert.equal(model.piles.draw.active, true);
   model.piles.draw.onTap();
   assert.deepEqual(moves, [['goFish']]);
+});
+
+function pusoyGame(overrides) {
+  return {
+    seats: [
+      { name: 'Player 1', isYou: true, cardCount: 3, isTurn: true },
+      { name: 'Player 2', cardCount: 7, hasPassed: true },
+      { name: 'Player 3', cardCount: 5, isLeader: true },
+    ],
+    hand: [{ ...card('4', 'clubs'), id: 'c1' }, { ...card('9', 'hearts'), id: 'c2' }, { ...card('9', 'spades'), id: 'c3' }],
+    isYourTurn: true,
+    table: { by: 'Player 3', byYou: false, name: 'pair', cards: [card('8', 'clubs'), card('8', 'hearts')] },
+    canPass: true,
+    mustInclude: null,
+    log: [],
+    result: null,
+    ...overrides,
+  };
+}
+
+test('Pusoy Dos: tap cards in your hand to pick them, then play or pass from the bar', () => {
+  const { ctx, moves } = makeContext();
+  ctx.selection.picked.add('c2');
+  ctx.selection.picked.add('c3');
+  const model = TableGames['pusoy-dos'](pusoyGame(), ctx);
+  // Your hand is in the order you arranged it.
+  assert.deepEqual([...model.hand.cards].map((c) => c.id), ['c3', 'c2', 'c1']);
+  assert.equal(model.hand.isSelected({ id: 'c2' }), true);
+  assert.equal(model.hand.isSelected({ id: 'c1' }), false);
+  assert.equal(model.hand.label, 'Your hand · 3 · 2 picked');
+  model.hand.onCard({ id: 'c1' });
+  assert.equal(model.piles.trick.label, 'Player 3 played a pair');
+  assert.equal(model.actions.prompt, "Beat Player 3's pair with 2 cards, or pass:");
+  assert.equal(model.actions.cards.length, 2);
+  const labels = [...model.actions.buttons].map((b) => b.label);
+  assert.deepEqual(labels, ['Play 2 cards', 'Pass', 'Clear']);
+  const [play, pass, clear] = model.actions.buttons;
+  assert.equal(clear.local, true, 'clearing the selection needs no server');
+  play.onClick();
+  pass.onClick();
+  clear.onClick();
+  assert.deepEqual(moves, [['toggle', 'c1'], ['play'], ['pass'], ['clear']]);
+  assert.equal(model.seats[1].detail, '7 · passed');
+  assert.equal(model.seats[2].detail, '5 · on the table');
+});
+
+test('Pusoy Dos: leading, nothing picked yet, and not your turn', () => {
+  const { ctx } = makeContext();
+  let model = TableGames['pusoy-dos'](pusoyGame({ table: null, canPass: false, mustInclude: card('3', 'clubs') }), ctx);
+  assert.equal(model.actions.prompt, 'Your lead! Your first play must include this card:');
+  assert.equal(model.actions.buttons.length, 1);
+  assert.equal(model.actions.buttons[0].disabled, true, 'nothing picked to play');
+  assert.equal(model.piles.trick.label, 'The table is clear');
+  model = TableGames['pusoy-dos'](pusoyGame({ isYourTurn: false }), ctx);
+  assert.equal(model.actions, null);
+  assert.ok(model.hand.onCard, 'you can line up a play before your turn');
 });
 
 function mafiaGame(overrides) {

@@ -144,11 +144,10 @@ Players who are out, and anyone who joined late, watch without acting.
 
 ### Playing on a phone held sideways
 
-On a phone in landscape, players of **Old Maid**, **Go Fish** and **Mafia** get a first-person
-**table view** instead of the normal layout:
+On a phone in landscape, players get a first-person **table view** instead of the normal layout:
 
-- **Hold the phone up** and your hand fills the bottom of the screen, with the other players
-  across the table.
+- **Hold the phone up** and your hand fills the screen, like cards held in front of your face.
+  Every card's corner shows; big hands (13 cards in Pusoy Dos) get a little smaller to fit.
 - **Tilt it down a little** and your hand lowers to a strip, showing the piles on the felt.
 - **Turn left or right** to see everyone else in their seats, clockwise in turn order, so the
   next player sits on your left.
@@ -160,6 +159,10 @@ What you tap depends on the game:
 - **Go Fish**: players you can ask have an "Ask" tag; tap one to ask them, then pick a rank from
   the bar at the bottom. When nobody has cards to ask, tap the pond to go fish. Books show on
   each player's name plate.
+- **Pusoy Dos**: tap cards in your hand to pick them (you can line up a play before your turn),
+  then **Play** or **Pass** from the bar at the bottom, which also shows what you need to beat.
+  The cards played this round lie face up on the felt. Your picks and your Value / Suit / Free
+  arrangement are the same as in the normal layout.
 - **Mafia**: tap a player to pick them at night or vote for them by day; "Yourself" and "Nobody"
   are buttons at the bottom when you may choose them. Your role card is in your hand, the room
   darkens at night, and the felt shows which night or day it is.
@@ -169,8 +172,8 @@ dragging and the arrow keys work too. Small wobbles are ignored and tilting is s
 view stays calm in your hand. **Recenter** makes however you're holding the phone count as
 looking straight ahead. The seat bar at the top shows where everyone sits; tap a seat to turn to
 that player. **Flat view** switches back to the normal layout (remembered per browser), and a
-**Table view** button in the header switches again. Pusoy Dos, games of more than 10 players,
-portrait screens, tablets, computers, people watching and the lobby always use the normal layout.
+**Table view** button in the header switches again. Games of more than 10 players (Mafia allows
+20), portrait screens, tablets, computers, people watching and the lobby use the normal layout.
 It's plain DOM with CSS 3D transforms, so it needs no library and works under the strict
 Content-Security-Policy.
 
@@ -328,7 +331,7 @@ public/
   js/client.js           Browser client
   js/look.js             Where the player is looking: motion sensor, dragging, arrow keys
   js/tableview.js        First-person 3D table for phones held sideways (CSS 3D); knows no game's rules
-  js/tablegames.js       What the table view draws for Old Maid, Go Fish and Mafia
+  js/tablegames.js       What the table view draws for each game
 test/                    Unit tests for every class, plus Socket.IO integration tests
 ```
 

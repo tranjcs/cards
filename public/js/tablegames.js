@@ -10,7 +10,10 @@
  * - `status`, `lastDraw`: the same lines the normal layout shows
  * - `result`: `{ text, lost }` once the game is over
  * - `host`: `{ isYou, name, canStart, startLabel }`
- * - `act`: the moves, `{ take(index), draw(), goFish(), ask(seat, rank), pick(id), vote(id) }`
+ * - `act`: the moves, `{ take(index), draw(), goFish(), ask(seat, rank), pick(id), vote(id),
+ *   play(), pass() }`
+ * - `arrange(cards)`: your hand in the order you chose (value, suit or your own)
+ * - `selection`: the cards you've picked to play, `{ has(id), size, toggle(id), clear() }`
  * - `rankPlural(rank)`: "Kings"
  * - `rerender()`: draws the table again after a choice that stays on this device
  */
@@ -32,7 +35,7 @@ window.TableGames = (() => {
   function oldMaid(game, ctx) {
     const target = game.seats.find((seat) => seat.isTarget);
     const took = game.lastDraw?.you === 'took' ? game.lastDraw : null;
-    const hand = game.hand ?? [];
+    const hand = ctx.arrange(game.hand ?? []);
     return {
       ...common(game, ctx),
       seats: game.seats.map((seat) => {
@@ -80,7 +83,7 @@ window.TableGames = (() => {
     const asking = Boolean(game.isYourTurn && targets.length && game.askableRanks.length);
     if (!targets.some((seat) => seat.name === askTarget)) askTarget = targets[0]?.name ?? null;
     const chosen = asking ? targets.find((seat) => seat.name === askTarget) : null;
-    const hand = game.hand ?? [];
+    const hand = ctx.arrange(game.hand ?? []);
     const yourBooks = game.seats.find((seat) => seat.isYou)?.books ?? [];
     const bookText = (books) => (books.length ? `${plural(books.length, 'book')}: ${books.join(' ')}` : '');
 
@@ -126,6 +129,55 @@ window.TableGames = (() => {
       } : null,
       lowerHand: Boolean(chosen),
       edge: chosen ? { name: chosen.name, text: `Ask ${chosen.name}`, strong: true } : turnEdge(game),
+    };
+  }
+
+  // ---- Pusoy Dos ---------------------------------------------------------------
+
+  function pusoyPrompt({ table, mustInclude }) {
+    if (mustInclude) return 'Your lead! Your first play must include this card:';
+    if (!table) return 'Your lead! Play anything: a single, pair, three of a kind or five cards.';
+    return `Beat ${table.byYou ? 'your' : `${table.by}'s`} ${table.name} with ${plural(table.cards.length, 'card')}, or pass:`;
+  }
+
+  function pusoyDos(game, ctx) {
+    const hand = ctx.arrange(game.hand ?? []);
+    const { table } = game;
+    const canAct = Boolean(game.isYourTurn && !game.result);
+    const picked = ctx.selection;
+    const played = table && `${table.byYou ? 'You' : table.by} played ${table.name === 'single' ? 'a single' : `a ${table.name}`}`;
+
+    const prompt = pusoyPrompt(game);
+
+    const buttons = [{
+      label: picked.size ? `Play ${plural(picked.size, 'card')}` : 'Play',
+      disabled: picked.size === 0,
+      onClick: ctx.act.play,
+    }];
+    if (game.canPass) buttons.push({ label: 'Pass', onClick: ctx.act.pass });
+    if (picked.size) buttons.push({ label: 'Clear', local: true, onClick: () => picked.clear() });
+
+    return {
+      ...common(game, ctx),
+      seats: game.seats.map((seat) => ({
+        name: seat.name,
+        isYou: seat.isYou,
+        turn: seat.isTurn && !game.result,
+        ring: seat.isWinner ? 'won' : null,
+        detail: [String(seat.cardCount), seat.hasPassed ? 'passed' : '', seat.isLeader ? 'on the table' : ''].filter(Boolean).join(' · '),
+        dim: seat.hasPassed,
+        cards: { count: seat.cardCount, faces: seat.hand },
+      })),
+      piles: { trick: { cards: table?.cards ?? [], label: played ?? (game.result ? '' : 'The table is clear') } },
+      hand: {
+        cards: hand,
+        label: [`Your hand · ${hand.length}`, picked.size ? `${picked.size} picked` : ''].filter(Boolean).join(' · '),
+        // Pick cards by tapping them; you can line up a play before your turn comes.
+        onCard: game.result ? null : (card) => picked.toggle(card.id),
+        isSelected: (card) => picked.has(card.id),
+      },
+      actions: canAct ? { prompt, cards: game.mustInclude ? [game.mustInclude] : table?.cards ?? [], buttons } : null,
+      edge: turnEdge(game),
     };
   }
 
@@ -211,5 +263,5 @@ window.TableGames = (() => {
     };
   }
 
-  return { 'old-maid': oldMaid, 'go-fish': goFish, mafia };
+  return { 'old-maid': oldMaid, 'go-fish': goFish, 'pusoy-dos': pusoyDos, mafia };
 })();

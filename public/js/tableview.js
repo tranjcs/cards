@@ -33,8 +33,15 @@ window.TableView = (() => {
   const SEAT_REACH = 25;
   const RAIL_RANGE = 90; // the seat bar spans this far either side of straight ahead
   const HINT_MS = 4500;
-  const HAND_COVERS = 32; // degrees either side of the middle of the screen that your raised hand hides
   const LOWERED = 0.9; // how far your hand lowers to make room
+  // Held up, your hand fills the screen like cards held in front of your face; lowered, it's a strip.
+  const HAND_OVERHANG = 20; // the cards' bottoms sit this far below the screen
+  const HAND_STRIP = 50; // how much of the lowered hand shows
+  const HAND_CORNER = 0.21; // share of each card's width left showing, so its corner can be read
+  const HAND_MIN_W = 200;
+  const HAND_MAX_W = 290; // tall enough to reach the top of the screen
+  const HAND_LEAN = 5; // degrees the outermost cards lean out
+  const CARD_RATIO = 94 / 66; // height / width, as in style.css
   /** The most players a table seats; bigger games use the normal layout. */
   const MAX_PLAYERS = 10;
 
@@ -178,8 +185,13 @@ window.TableView = (() => {
     const discardSlot = make('span', 'tv-pile__slot');
     const discardLabel = make('span', 'tv-pile__label');
     discardPile.append(discardSlot, discardLabel);
+    // The cards played this round, face up (Pusoy Dos).
+    const trickArea = make('div', 'tv-trick');
+    const trickCards = make('div', 'tv-trick__cards');
+    const trickLabel = make('p', 'tv-trick__label');
+    trickArea.append(trickCards, trickLabel);
     const feltTitle = make('p', 'tv-felt__title');
-    piles.append(drawPile, discardPile, feltTitle);
+    piles.append(drawPile, discardPile, trickArea, feltTitle);
     felt.append(piles);
     tableWorld.append(felt);
     // Darkens the room at night (Mafia).
@@ -189,6 +201,7 @@ window.TableView = (() => {
 
     const hand = make('div', 'tv-hand');
     const fan = make('div', 'tv-hand__fan');
+    fan.style.bottom = `${-HAND_OVERHANG}px`;
     hand.append(fan);
     hand.addEventListener('click', () => call('handTap', drop > 0.5));
 
@@ -248,8 +261,9 @@ window.TableView = (() => {
     actions.hidden = true;
     actions.setAttribute('role', 'group');
     const actionsPrompt = make('p', 'tv-actions__prompt');
+    const actionsCards = make('div', 'tv-actions__cards');
     const actionsButtons = make('div', 'tv-actions__buttons');
-    actions.append(actionsPrompt, actionsButtons);
+    actions.append(actionsPrompt, actionsCards, actionsButtons);
 
     const bottomLeft = make('div', 'tv-bottom-left');
     const notes = make('ul', 'tv-notes');
@@ -271,6 +285,9 @@ window.TableView = (() => {
     let view = { pitch: 0, yaw: 0 };
     let scale = 1;
     let halfFov = 45;
+    let sceneWidth = 0;
+    // How the hand shrinks and drops as it lowers: `k` is its lowered scale, `ty` its drop.
+    let handFold = { k: 1, ty: 0 };
     let pending = false;
     let seats = [];
     let seatKey = '';
@@ -396,15 +413,18 @@ window.TableView = (() => {
     }
 
     function renderPiles() {
-      const { draw = null, discard = null } = model.piles ?? {};
-      const key = [draw ? draw.count > 0 : '-', discard ? cardsKey(discard.top) : '-'].join('|');
+      const { draw = null, discard = null, trick = null } = model.piles ?? {};
+      const key = [draw ? draw.count > 0 : '-', discard ? cardsKey(discard.top) : '-', trick ? cardsKey(trick.cards) : '-'].join('|');
       if (key !== pileKey) {
         pileKey = key;
         drawSlot.replaceChildren(drawGlow, ...(draw?.count > 0 ? [CardView.back()] : []));
         discardSlot.replaceChildren(...(discard?.top ?? []).map((card) => CardView.face(card)));
+        trickCards.replaceChildren(...(trick?.cards ?? []).map((card) => CardView.face(card)));
       }
       drawPile.hidden = !draw;
       discardPile.hidden = !discard;
+      trickArea.hidden = !trick;
+      setText(trickLabel, trick?.label ?? '');
       feltTitle.hidden = !model.feltTitle;
       setText(feltTitle, model.feltTitle ?? '');
       if (draw) {
@@ -417,22 +437,57 @@ window.TableView = (() => {
       if (discard) setText(discardLabel, `Discards · ${discard.count}`);
     }
 
-    function renderHand() {
-      const { cards = [], label = '', fresh = null } = model.hand ?? {};
+    function renderHand(force = false) {
+      const { cards = [], label = '', fresh = null, onCard = null, isSelected = null, locked = false } = model.hand ?? {};
       // The card you just got lifts in once.
       const lift = fresh && fresh.key !== freshKey ? fresh.card : null;
       freshKey = fresh?.key ?? '';
       setText(handLabel, label);
       handLabel.hidden = !label;
-      const key = cardsKey(cards);
-      if (key === handKey) return;
+      const picks = onCard ? cards.map((card) => (isSelected?.(card) ? 1 : 0)).join('') : '-';
+      const key = [cardsKey(cards), picks, locked, sceneWidth].join('|');
+      if (key === handKey && !force) return;
       handKey = key;
-      const spread = cards.length > 1 ? Math.min(8, 64 / (cards.length - 1)) : 0;
-      hand.classList.toggle('tv-hand--many', cards.length > 10);
+
+      // Held up, the cards are as big as fit across the screen with every corner showing, so
+      // up to about eight cards fill it; bigger hands get a little smaller. The leftmost card's
+      // corner stays clear of the screen edge (and a phone's notch), leaning included.
+      const n = cards.length;
+      const margin = Math.max(16, bottomLeft.offsetLeft);
+      const room = sceneWidth - 2 * margin;
+      const leanRoom = CARD_RATIO * Math.sin(HAND_LEAN * RAD); // per unit of card width
+      const width = clamp(n > 1 ? room / (1 + leanRoom + HAND_CORNER * (n - 1)) : HAND_MAX_W, HAND_MIN_W, HAND_MAX_W);
+      const height = width * CARD_RATIO;
+      const lean = height * Math.sin(HAND_LEAN * RAD);
+      const step = n > 1 ? Math.min(width * 0.92, (room - width - lean) / (n - 1)) : 0;
+      const span = (n - 1) * step + width + lean;
+      // Where the first card's middle goes, from the middle of the screen; the fan is centred.
+      const first = -sceneWidth / 2 + margin + Math.max(0, (room - span) / 2) + lean + width / 2;
+      hand.style.setProperty('--card-w', `${width}px`);
+      hand.style.setProperty('--card-h', `${height}px`);
+      // Lowered, it shrinks to a strip of cards about as wide as on the normal layout.
+      const k = (n > 10 ? 76 : 92) / width;
+      handFold = { k, ty: SCENE_H - HAND_STRIP - (SCENE_H + HAND_OVERHANG) + k * height };
+
+      const half = Math.max(1, sceneWidth / 2);
       fan.replaceChildren(...cards.map((card, i) => {
+        const x = n > 1 ? first + i * step : 0;
         const slot = make('div', 'tv-hand__card');
-        slot.style.transform = `rotate(${(i - (cards.length - 1) / 2) * spread}deg)`;
-        const el = CardView.face(card);
+        // A gentle arc: the outer cards sit a little lower and lean out.
+        const reach = clamp(x / (half - margin - width / 2 || 1), -1, 1);
+        slot.style.transform = `translate(${x}px, ${reach ** 2 * 30}px) rotate(${reach * HAND_LEAN}deg)`;
+        const el = onCard
+          ? CardView.selectable(card, {
+            selected: Boolean(isSelected?.(card)),
+            disabled: locked,
+            onClick: (event) => {
+              event.stopPropagation();
+              // A tap on the lowered strip lifts your hand; held up, it picks the card.
+              if (drop > 0.5) call('handTap', true);
+              else onCard(card);
+            },
+          })
+          : CardView.face(card);
         if (lift && card.rank === lift.rank && card.suit === lift.suit) el.classList.add('tv-card--fresh');
         slot.append(el);
         return slot;
@@ -446,9 +501,13 @@ window.TableView = (() => {
       setText(actionsPrompt, bar.prompt ?? '');
       actionsPrompt.hidden = !bar.prompt;
       actions.setAttribute('aria-label', bar.prompt ?? 'Choices');
+      actionsCards.hidden = !bar.cards?.length;
+      actionsCards.replaceChildren(...(bar.cards ?? []).map((card) => CardView.face(card)));
       actionsButtons.replaceChildren(...(bar.buttons ?? []).map((choice) => {
-        const el = button('tv-choice', choice.ariaLabel ?? '', act(choice.onClick));
+        // Moves wait for the server; `local` choices (like clearing a selection) don't.
+        const el = button('tv-choice', choice.ariaLabel ?? '', choice.local ? choice.onClick : act(choice.onClick));
         el.textContent = choice.label;
+        el.disabled = Boolean(choice.disabled);
         if (choice.pressed !== undefined) el.setAttribute('aria-pressed', String(choice.pressed));
         return el;
       }));
@@ -509,9 +568,13 @@ window.TableView = (() => {
      * @param {{ draw?: object, discard?: object }} [next.piles] - draw: `{ count, active, onTap,
      *   label, name, verb }`; discard: `{ count, top }`
      * @param {string} [next.feltTitle] - big words on the felt when there are no piles
-     * @param {{ cards: object[], label: string, fresh?: { card: object, key: string } }} [next.hand]
-     * @param {{ prompt: string, buttons: object[] }} [next.actions] - buttons: `{ label, onClick,
-     *   pressed, ariaLabel }`
+     * @param {{ cards: object[], label: string, fresh?: { card: object, key: string },
+     *   onCard?: (card: object) => void, isSelected?: (card: object) => boolean, locked?: boolean }} [next.hand]
+     *   - `onCard` makes your cards tappable (to select them)
+     * @param {{ trick?: { cards: object[], label: string } }} [next.piles] - also the cards played
+     *   this round, face up
+     * @param {{ prompt: string, cards?: object[], buttons: object[] }} [next.actions] - buttons:
+     *   `{ label, onClick, pressed, disabled, local, ariaLabel }`
      * @param {string[]} [next.notes] - things only you know
      * @param {boolean} [next.night] - darkens the room
      * @param {boolean} [next.lowerHand] - keeps your hand lowered, to make room for the choices
@@ -545,8 +608,9 @@ window.TableView = (() => {
     function handDropFor(v) {
       let needed = model?.lowerHand ? LOWERED : 0;
       if (model?.reach) {
+        // Held up, your hand covers the whole screen, so it makes way whenever they're in view.
         const target = seats.find((seat) => seat.highlight);
-        if (target && Math.abs(target.yaw - v.yaw) < HAND_COVERS) needed = LOWERED;
+        if (target && Math.abs(target.yaw - v.yaw) < halfFov + 8) needed = LOWERED;
       }
       return Math.max(handDrop(v), needed);
     }
@@ -566,7 +630,8 @@ window.TableView = (() => {
         dropTimer = setTimeout(() => fan.classList.remove('tv-hand__fan--easing'), 400);
       }
       drop = nextDrop;
-      fan.style.transform = `translateY(${drop * 112}px) rotateX(${drop * 28}deg)`;
+      const shrink = 1 + (handFold.k - 1) * drop;
+      fan.style.transform = `translateY(${handFold.ty * drop}px) scale(${shrink}) rotateX(${drop * 28}deg)`;
       for (const seat of seats) {
         const behind = Math.abs(seat.yaw - view.yaw) > halfFov + SEAT_REACH;
         if (behind !== seat.behind) {
@@ -636,11 +701,13 @@ window.TableView = (() => {
       const { clientWidth: width, clientHeight: height } = root;
       if (!width || !height) return;
       scale = height / SCENE_H;
-      const sceneWidth = width / scale;
+      const resized = Math.round(width / scale) !== Math.round(sceneWidth);
+      sceneWidth = width / scale;
       scene.style.width = `${sceneWidth}px`;
       scene.style.transform = `scale(${scale})`;
       root.style.setProperty('--tv-s', String(scale));
       halfFov = Math.atan(sceneWidth / 2 / LENS) / RAD;
+      if (resized && model) renderHand(true);
       setView(view);
     }
     new ResizeObserver(layout).observe(root);
