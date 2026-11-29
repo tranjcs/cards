@@ -1035,6 +1035,7 @@ button.card--back { cursor: pointer; font: inherit; }
 
 .toast {
   position: fixed;
+  z-index: 30;
   left: 50%;
   bottom: 24px;
   transform: translateX(-50%);
@@ -1049,6 +1050,7 @@ button.card--back { cursor: pointer; font: inherit; }
 
 .overlay {
   position: fixed;
+  z-index: 40;
   inset: 0;
   display: grid;
   place-items: center;

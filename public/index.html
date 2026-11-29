@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <title>Cards</title>
   <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/tableview.css">
   <script src="/js/theme.js"></script>
 </head>
 <body>
@@ -24,6 +25,7 @@
       <div class="masthead__side">
         <p id="me" class="me"></p>
         <button id="end-game" type="button" class="button button--small button--danger" hidden>End game</button>
+        <button id="view-table" type="button" class="button button--small" hidden>Table view</button>
         <button id="theme-toggle" type="button" class="icon-button" aria-label="Color theme: system" title="Color theme: system">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z"/></svg>
         </button>
@@ -241,6 +243,9 @@
     </details>
   </aside>
 
+  <!-- Old Maid on a phone held sideways plays from a first-person table instead (js/tableview.js). -->
+  <div id="table-view" hidden></div>
+
   <div id="toast" class="toast" role="alert" hidden></div>
 
   <div id="kicked" class="overlay" hidden>
@@ -252,6 +257,8 @@
 
   <script src="/socket.io/socket.io.js"></script>
   <script src="/js/cards.js"></script>
+  <script src="/js/look.js"></script>
+  <script src="/js/tableview.js"></script>
   <script src="/js/handArranger.js"></script>
   <script src="/js/mafia.js"></script>
   <script src="/js/client.js"></script>
