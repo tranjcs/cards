@@ -6,8 +6,11 @@
  *
  * Plain DOM with CSS 3D transforms: the table and the other players sit in a 3D
  * "world" that turns with the camera, while your hand and the controls are flat
- * overlays that stay put. Seats go clockwise from you, so the next player (the one
- * you take from) sits on your left.
+ * overlays that stay put. Seats go clockwise from you, so the next player sits on
+ * your left.
+ *
+ * It knows no game's rules: each game describes what to draw (see `render`), and
+ * public/js/tablegames.js does that for the games that have a table view.
  */
 window.TableView = (() => {
   const RAD = Math.PI / 180;
@@ -24,14 +27,23 @@ window.TableView = (() => {
   const SEAT_W = 260;
   const SEAT_H = EYE + 60; // heads sit at your eye line
   const FAN_MAX = 8;
-  const TARGET_FAN_MAX = 12;
+  const HELD_OUT_FAN_MAX = 12;
   const EDGE_MARGIN = 9; // degrees: point to a player once they're this close to the screen edge
   // Degrees a seat can reach past the edge of the screen; seats further round are out of view and hidden.
   const SEAT_REACH = 25;
   const RAIL_RANGE = 90; // the seat bar spans this far either side of straight ahead
   const HINT_MS = 4500;
-  const HAND_COVERS = 32; // degrees either side of the middle of the screen that your raised hand hides
-  const REACH_DROP = 0.9; // how far your hand lowers to let you reach the other player's cards
+  const LOWERED = 0.9; // how far your hand lowers to make room
+  // Held up, your hand fills the screen like cards held in front of your face; lowered, it's a strip.
+  const HAND_OVERHANG = 20; // the cards' bottoms sit this far below the screen
+  const HAND_STRIP = 50; // how much of the lowered hand shows
+  const HAND_CORNER = 0.21; // share of each card's width left showing, so its corner can be read
+  const HAND_MIN_W = 200;
+  const HAND_MAX_W = 290; // tall enough to reach the top of the screen
+  const HAND_LEAN = 5; // degrees the outermost cards lean out
+  const CARD_RATIO = 94 / 66; // height / width, as in style.css
+  /** The most players a table seats; bigger games use the normal layout. */
+  const MAX_PLAYERS = 10;
 
   /** How far you can look, in degrees: pitch below the horizon, yaw right of straight ahead. */
   const LIMITS = Object.freeze({ pitchMin: -6, pitchMax: 38, yawMax: 62 });
@@ -125,10 +137,12 @@ window.TableView = (() => {
     if (el.textContent !== text) el.textContent = text;
   }
 
+  const cardsKey = (cards) => (cards ?? []).map(CardView.label).join();
+
   /**
    * @param {HTMLElement} root - empty element to fill; it should cover the screen
-   * @param {object} handlers - take(index), draw(), turnTo(yaw), handTap(lowered),
-   *   recenter(), enableMotion(), flat(), playAgain(), backToLobby()
+   * @param {object} handlers - turnTo(yaw), handTap(lowered), recenter(), enableMotion(), flat(),
+   *   playAgain(), backToLobby(). A game's own moves come with what it asks to draw.
    * @param {object} [options]
    * @param {(name: string) => HTMLElement} [options.avatar] - a player's avatar, as the room list
    *   shows it; it should set `--hue`, which colours their seat
@@ -160,7 +174,8 @@ window.TableView = (() => {
     const piles = make('div', 'tv-piles');
     piles.style.setProperty('--tv-piles-y', `${PILES_TOWARD_YOU}px`);
     const drawPile = button('tv-pile tv-pile--draw', 'Draw pile', () => {
-      if (claim()) call('draw');
+      const draw = model?.piles?.draw;
+      if (draw?.onTap && claim()) draw.onTap();
     });
     const drawSlot = make('span', 'tv-pile__slot');
     const drawGlow = make('span', 'tv-pile__glow');
@@ -170,14 +185,23 @@ window.TableView = (() => {
     const discardSlot = make('span', 'tv-pile__slot');
     const discardLabel = make('span', 'tv-pile__label');
     discardPile.append(discardSlot, discardLabel);
-    piles.append(drawPile, discardPile);
+    // The cards played this round, face up (Pusoy Dos).
+    const trickArea = make('div', 'tv-trick');
+    const trickCards = make('div', 'tv-trick__cards');
+    const trickLabel = make('p', 'tv-trick__label');
+    trickArea.append(trickCards, trickLabel);
+    const feltTitle = make('p', 'tv-felt__title');
+    piles.append(drawPile, discardPile, trickArea, feltTitle);
     felt.append(piles);
     tableWorld.append(felt);
+    // Darkens the room at night (Mafia).
+    const dusk = make('div', 'tv-dusk');
 
     // ---- your hand --------------------------------------------------------------
 
     const hand = make('div', 'tv-hand');
     const fan = make('div', 'tv-hand__fan');
+    fan.style.bottom = `${-HAND_OVERHANG}px`;
     hand.append(fan);
     hand.addEventListener('click', () => call('handTap', drop > 0.5));
 
@@ -232,28 +256,43 @@ window.TableView = (() => {
     const resultActions = make('div', 'tv-result__actions');
     result.append(resultText, resultActions);
 
+    // A game's choices that aren't a tap on the table: ranks to ask for, "Nobody", "Yourself".
+    const actions = make('div', 'tv-actions');
+    actions.hidden = true;
+    actions.setAttribute('role', 'group');
+    const actionsPrompt = make('p', 'tv-actions__prompt');
+    const actionsCards = make('div', 'tv-actions__cards');
+    const actionsButtons = make('div', 'tv-actions__buttons');
+    actions.append(actionsPrompt, actionsCards, actionsButtons);
+
+    const bottomLeft = make('div', 'tv-bottom-left');
+    const notes = make('ul', 'tv-notes');
     const handLabel = make('span', 'tv-handlabel');
+    bottomLeft.append(notes, handLabel);
     const motionButton = button('tv-motion', '', () => call('enableMotion'));
     motionButton.append(icon('motion'), make('span', '', 'Turn on motion'));
     motionButton.hidden = true;
     const hint = make('p', 'tv-hint');
     hint.hidden = true;
 
-    hud.append(top, edge, log, result, handLabel, motionButton, hint);
-    scene.append(room, tableWorld, world, hand, hud);
+    hud.append(top, edge, log, actions, result, bottomLeft, motionButton, hint);
+    scene.append(room, tableWorld, world, dusk, hand, hud);
     root.append(scene);
 
     // ---- state ------------------------------------------------------------------
 
-    let game = null;
+    let model = null;
     let view = { pitch: 0, yaw: 0 };
     let scale = 1;
     let halfFov = 45;
+    let sceneWidth = 0;
+    // How the hand shrinks and drops as it lowers: `k` is its lowered scale, `ty` its drop.
+    let handFold = { k: 1, ty: 0 };
     let pending = false;
     let seats = [];
     let seatKey = '';
     let handKey = '';
-    let drawKey = '';
+    let freshKey = '';
     let pileKey = '';
     let edgeKey = '';
     let hintTimer = 0;
@@ -272,6 +311,9 @@ window.TableView = (() => {
       pending = false;
       root.classList.remove('tv--pending');
     }
+
+    /** Runs a game's move, unless one is already on its way. */
+    const act = (move) => () => { if (claim()) move(); };
 
     const railPercent = (deg) => ((clamp(deg, -RAIL_RANGE, RAIL_RANGE) + RAIL_RANGE) / (2 * RAIL_RANGE)) * 100;
 
@@ -292,9 +334,12 @@ window.TableView = (() => {
         head.append(ring, face);
         const plate = make('div', 'tv-seat__plate');
         const cards = make('div', 'tv-seat__fan');
-        const chip = make('div', 'tv-seat__chip', 'Take a card');
+        const chip = make('div', 'tv-seat__chip');
         chip.hidden = true;
-        el.append(make('div', 'tv-seat__body'), head, plate, cards, chip);
+        // Over everything else, for games where you tap a player rather than their cards.
+        const hit = button('tv-seat__hit', '', () => seat.onTap?.());
+        hit.hidden = true;
+        el.append(make('div', 'tv-seat__body'), head, plate, cards, chip, hit);
         world.append(el);
 
         const dot = button('tv-rail__dot', `Look at ${player.name}`, () => call('turnTo', spot.yaw));
@@ -302,20 +347,23 @@ window.TableView = (() => {
         dot.style.left = `${railPercent(spot.yaw)}%`;
         rail.append(dot);
 
-        return { name: player.name, yaw: spot.yaw, el, ring, plate, cards, chip, dot, fanKey: '', behind: null, isTurn: false, isTarget: false };
+        const seat = { name: player.name, yaw: spot.yaw, el, ring, plate, cards, chip, hit, dot, fanKey: '', behind: null, turn: false, highlight: false, onTap: null };
+        return seat;
       });
       rail.classList.toggle('tv-rail--crowded', seats.length > 6);
     }
 
     function fanCards(player) {
-      const cards = player.hand
-        ? player.hand.map((card) => CardView.face(card, 'tv-fan__card'))
-        : Array.from({ length: Math.min(player.cardCount, player.isTarget ? TARGET_FAN_MAX : FAN_MAX) }, (_, index) => (
-          player.isTarget
+      const { count = 0, faces = null } = player.cards ?? {};
+      const max = player.heldOut ? HELD_OUT_FAN_MAX : FAN_MAX;
+      const cards = faces
+        ? faces.map((card) => CardView.face(card, 'tv-fan__card'))
+        : Array.from({ length: Math.min(count, max) }, (_, index) => (
+          player.onCard
             ? CardView.back({
               extraClass: 'tv-fan__card',
-              label: `Take card ${index + 1} of ${player.cardCount} from ${player.name}`,
-              onClick: () => { if (claim()) call('take', index); },
+              label: player.cardLabel?.(index) ?? `Card ${index + 1} of ${count}`,
+              onClick: act(() => player.onCard(index)),
             })
             : CardView.back({ extraClass: 'tv-fan__card' })
         ));
@@ -327,144 +375,244 @@ window.TableView = (() => {
     }
 
     function renderSeats() {
-      const others = othersClockwise(game.seats);
-      const key = game.seats.map((seat) => seat.name).join('\n');
+      const others = othersClockwise(model.seats);
+      const key = model.seats.map((seat) => seat.name).join('\n');
       if (key !== seatKey) {
         seatKey = key;
-        buildSeats(others, game.seats.length);
+        buildSeats(others, model.seats.length);
       }
       others.forEach((player, i) => {
         const seat = seats[i];
-        seat.isTurn = player.isTurn && !game.result;
-        seat.isTarget = player.isTarget;
-        seat.el.classList.toggle('tv-seat--turn', seat.isTurn);
-        seat.el.classList.toggle('tv-seat--target', player.isTarget);
-        seat.el.classList.toggle('tv-seat--safe', player.isSafe);
-        seat.el.classList.toggle('tv-seat--loser', player.isLoser);
-        seat.chip.hidden = !player.isTarget;
-        let detail = String(player.cardCount);
-        if (player.isSafe) detail = '✓ safe';
-        if (player.isLoser) detail = '👵 Old Maid';
-        seat.plate.replaceChildren(make('b', '', player.name), make('span', '', ` · ${detail}`));
-        const fanKey = [player.cardCount, player.isTarget, player.hand ? player.hand.map(CardView.label).join() : ''].join('|');
+        seat.turn = Boolean(player.turn);
+        seat.highlight = Boolean(player.highlight);
+        seat.onTap = player.onTap ? act(player.onTap) : null;
+        const { classList } = seat.el;
+        classList.toggle('tv-seat--turn', seat.turn);
+        classList.toggle('tv-seat--highlight', seat.highlight);
+        classList.toggle('tv-seat--held-out', Boolean(player.heldOut));
+        classList.toggle('tv-seat--choosable', Boolean(player.onTap));
+        classList.toggle('tv-seat--dim', Boolean(player.dim));
+        classList.toggle('tv-seat--lost', player.ring === 'lost');
+        classList.toggle('tv-seat--won', player.ring === 'won');
+        seat.chip.hidden = !player.tag;
+        setText(seat.chip, player.tag ?? '');
+        seat.chip.classList.toggle('tv-seat__chip--soft', player.tagTone === 'soft');
+        const detail = make('span', player.tone ? `tv-seat__detail--${player.tone}` : '', player.detail ? ` · ${player.detail}` : '');
+        seat.plate.replaceChildren(make('b', '', player.name), detail);
+        seat.hit.hidden = !player.onTap;
+        if (player.onTap) seat.hit.setAttribute('aria-label', player.tapLabel ?? player.name);
+        const { count = 0, faces = null } = player.cards ?? {};
+        const fanKey = [count, Boolean(player.onCard), Boolean(player.heldOut), cardsKey(faces)].join('|');
         if (fanKey !== seat.fanKey) {
           seat.fanKey = fanKey;
           seat.cards.replaceChildren(...fanCards(player));
         }
-        seat.dot.classList.toggle('tv-rail__dot--turn', seat.isTurn);
-        seat.dot.classList.toggle('tv-rail__dot--target', player.isTarget);
+        seat.dot.classList.toggle('tv-rail__dot--turn', seat.turn);
+        seat.dot.classList.toggle('tv-rail__dot--target', seat.highlight);
       });
     }
 
     function renderPiles() {
-      const count = game.drawPile.count;
-      const canDraw = game.canDrawFromPile;
-      const key = [count > 0, ...game.discardPile.top.map(CardView.label)].join('|');
+      const { draw = null, discard = null, trick = null } = model.piles ?? {};
+      const key = [draw ? draw.count > 0 : '-', discard ? cardsKey(discard.top) : '-', trick ? cardsKey(trick.cards) : '-'].join('|');
       if (key !== pileKey) {
         pileKey = key;
-        drawSlot.replaceChildren(drawGlow, ...(count > 0 ? [CardView.back()] : []));
-        discardSlot.replaceChildren(...game.discardPile.top.map((card) => CardView.face(card)));
+        drawSlot.replaceChildren(drawGlow, ...(draw?.count > 0 ? [CardView.back()] : []));
+        discardSlot.replaceChildren(...(discard?.top ?? []).map((card) => CardView.face(card)));
+        trickCards.replaceChildren(...(trick?.cards ?? []).map((card) => CardView.face(card)));
       }
-      drawPile.disabled = !canDraw;
-      drawPile.classList.toggle('tv-pile--active', canDraw);
-      drawPile.setAttribute('aria-label', `Draw pile, ${count} cards${canDraw ? ': tap to draw' : ''}`);
-      setText(drawLabel, `Draw · ${count}`);
-      setText(discardLabel, `Discards · ${game.discardPile.count}`);
+      drawPile.hidden = !draw;
+      discardPile.hidden = !discard;
+      trickArea.hidden = !trick;
+      setText(trickLabel, trick?.label ?? '');
+      feltTitle.hidden = !model.feltTitle;
+      setText(feltTitle, model.feltTitle ?? '');
+      if (draw) {
+        const active = Boolean(draw.active && draw.onTap);
+        drawPile.disabled = !active;
+        drawPile.classList.toggle('tv-pile--active', active);
+        drawPile.setAttribute('aria-label', `${draw.name ?? 'Draw pile'}, ${draw.count} cards${active ? `: tap to ${draw.verb ?? 'draw'}` : ''}`);
+        setText(drawLabel, `${draw.label ?? 'Draw'} · ${draw.count}`);
+      }
+      if (discard) setText(discardLabel, `Discards · ${discard.count}`);
     }
 
-    function renderHand() {
-      const cards = game.hand ?? [];
-      // The card you just took lifts in once, if it didn't make a pair.
-      const draw = JSON.stringify([game.lastDraw, game.drawPile.count, game.discardPile.count]);
-      const fresh = draw !== drawKey && game.lastDraw?.you === 'took' ? game.lastDraw.card : null;
-      drawKey = draw;
-      setText(handLabel, `Your hand · ${cards.length}`);
-      const key = cards.map(CardView.label).join();
-      if (key === handKey) return;
+    function renderHand(force = false) {
+      const { cards = [], label = '', fresh = null, onCard = null, isSelected = null, locked = false } = model.hand ?? {};
+      // The card you just got lifts in once.
+      const lift = fresh && fresh.key !== freshKey ? fresh.card : null;
+      freshKey = fresh?.key ?? '';
+      setText(handLabel, label);
+      handLabel.hidden = !label;
+      const picks = onCard ? cards.map((card) => (isSelected?.(card) ? 1 : 0)).join('') : '-';
+      const key = [cardsKey(cards), picks, locked, sceneWidth].join('|');
+      if (key === handKey && !force) return;
       handKey = key;
-      const spread = cards.length > 1 ? Math.min(8, 64 / (cards.length - 1)) : 0;
-      hand.classList.toggle('tv-hand--many', cards.length > 10);
+
+      // Held up, the cards are as big as fit across the screen with every corner showing, so
+      // up to about eight cards fill it; bigger hands get a little smaller. The leftmost card's
+      // corner stays clear of the screen edge (and a phone's notch), leaning included.
+      const n = cards.length;
+      const margin = Math.max(16, bottomLeft.offsetLeft);
+      const room = sceneWidth - 2 * margin;
+      const leanRoom = CARD_RATIO * Math.sin(HAND_LEAN * RAD); // per unit of card width
+      const width = clamp(n > 1 ? room / (1 + leanRoom + HAND_CORNER * (n - 1)) : HAND_MAX_W, HAND_MIN_W, HAND_MAX_W);
+      const height = width * CARD_RATIO;
+      const lean = height * Math.sin(HAND_LEAN * RAD);
+      const step = n > 1 ? Math.min(width * 0.92, (room - width - lean) / (n - 1)) : 0;
+      const span = (n - 1) * step + width + lean;
+      // Where the first card's middle goes, from the middle of the screen; the fan is centred.
+      const first = -sceneWidth / 2 + margin + Math.max(0, (room - span) / 2) + lean + width / 2;
+      hand.style.setProperty('--card-w', `${width}px`);
+      hand.style.setProperty('--card-h', `${height}px`);
+      // Lowered, it shrinks to a strip of cards about as wide as on the normal layout.
+      const k = (n > 10 ? 76 : 92) / width;
+      handFold = { k, ty: SCENE_H - HAND_STRIP - (SCENE_H + HAND_OVERHANG) + k * height };
+
+      const half = Math.max(1, sceneWidth / 2);
       fan.replaceChildren(...cards.map((card, i) => {
+        const x = n > 1 ? first + i * step : 0;
         const slot = make('div', 'tv-hand__card');
-        slot.style.transform = `rotate(${(i - (cards.length - 1) / 2) * spread}deg)`;
-        const el = CardView.face(card);
-        if (fresh && card.rank === fresh.rank && card.suit === fresh.suit) el.classList.add('tv-card--fresh');
+        // A gentle arc: the outer cards sit a little lower and lean out.
+        const reach = clamp(x / (half - margin - width / 2 || 1), -1, 1);
+        slot.style.transform = `translate(${x}px, ${reach ** 2 * 30}px) rotate(${reach * HAND_LEAN}deg)`;
+        const el = onCard
+          ? CardView.selectable(card, {
+            selected: Boolean(isSelected?.(card)),
+            disabled: locked,
+            onClick: (event) => {
+              event.stopPropagation();
+              // A tap on the lowered strip lifts your hand; held up, it picks the card.
+              if (drop > 0.5) call('handTap', true);
+              else onCard(card);
+            },
+          })
+          : CardView.face(card);
+        if (lift && card.rank === lift.rank && card.suit === lift.suit) el.classList.add('tv-card--fresh');
         slot.append(el);
         return slot;
       }));
     }
 
-    function renderResult(text, host) {
-      result.hidden = !game.result;
-      if (!game.result) return;
+    function renderActions() {
+      const bar = model.actions;
+      actions.hidden = !bar;
+      if (!bar) return;
+      setText(actionsPrompt, bar.prompt ?? '');
+      actionsPrompt.hidden = !bar.prompt;
+      actions.setAttribute('aria-label', bar.prompt ?? 'Choices');
+      actionsCards.hidden = !bar.cards?.length;
+      actionsCards.replaceChildren(...(bar.cards ?? []).map((card) => CardView.face(card)));
+      actionsButtons.replaceChildren(...(bar.buttons ?? []).map((choice) => {
+        // Moves wait for the server; `local` choices (like clearing a selection) don't.
+        const el = button('tv-choice', choice.ariaLabel ?? '', choice.local ? choice.onClick : act(choice.onClick));
+        el.textContent = choice.label;
+        el.disabled = Boolean(choice.disabled);
+        if (choice.pressed !== undefined) el.setAttribute('aria-pressed', String(choice.pressed));
+        return el;
+      }));
+    }
+
+    function renderResult() {
+      const outcome = model.result;
+      result.hidden = !outcome;
+      if (!outcome) return;
       hint.hidden = true;
-      result.classList.toggle('tv-result--lost', Boolean(game.result.youLost));
-      setText(resultText, text);
-      const actions = [];
+      result.classList.toggle('tv-result--lost', Boolean(outcome.lost));
+      setText(resultText, outcome.text);
+      const { host = {} } = model;
+      const buttons = [];
       if (host.isYou) {
         if (host.canStart) {
           const again = button('button button--go', '', () => call('playAgain'));
           again.textContent = host.startLabel ?? 'Play again';
-          actions.push(again);
+          buttons.push(again);
         }
         const lobby = button('button', '', () => call('backToLobby'));
         lobby.textContent = 'Back to lobby';
-        actions.push(lobby);
+        buttons.push(lobby);
       } else if (host.name) {
-        actions.push(make('p', 'tv-result__wait', `Waiting for ${host.name} to start the next game.`));
+        buttons.push(make('p', 'tv-result__wait', `Waiting for ${host.name} to start the next game.`));
       }
-      resultActions.replaceChildren(...actions);
+      resultActions.replaceChildren(...buttons);
     }
 
     function updateEdge() {
-      if (!game) return;
-      const target = seats.find((seat) => seat.isTarget);
-      const turn = seats.find((seat) => seat.isTurn);
-      const focus = (!pending && target) || turn || null;
-      const rel = focus ? focus.yaw - view.yaw : 0;
-      const off = Boolean(focus) && Math.abs(rel) > halfFov - EDGE_MARGIN;
-      const text = focus === target ? `${focus?.name} · take a card` : `${focus?.name}'s turn`;
-      const key = off ? [focus.name, rel < 0, text].join('|') : '';
+      const focus = model?.edge && !(pending && model.edge.strong) ? model.edge : null;
+      const seat = focus ? seats.find((s) => s.name === focus.name) : null;
+      const rel = seat ? seat.yaw - view.yaw : 0;
+      const off = Boolean(seat) && Math.abs(rel) > halfFov - EDGE_MARGIN;
+      const key = off ? [focus.name, rel < 0, focus.text, Boolean(focus.strong)].join('|') : '';
       if (key === edgeKey) return;
       edgeKey = key;
       edge.hidden = !off;
       if (!off) return;
-      edge.className = `tv-edge tv-edge--${rel < 0 ? 'left' : 'right'}${focus === target ? ' tv-edge--strong' : ''}`;
-      edge.textContent = rel < 0 ? `← ${text}` : `${text} →`;
-      edge.dataset.yaw = String(focus.yaw);
+      edge.className = `tv-edge tv-edge--${rel < 0 ? 'left' : 'right'}${focus.strong ? ' tv-edge--strong' : ''}`;
+      edge.textContent = rel < 0 ? `← ${focus.text}` : `${focus.text} →`;
+      edge.dataset.yaw = String(seat.yaw);
       edge.setAttribute('aria-label', `Look at ${focus.name}`);
     }
 
     // ---- api ----------------------------------------------------------------------
 
     /**
-     * @param {object} model
-     * @param {object} model.game - the `game` part of the server state
-     * @param {string} model.status - what's happening, as the flat view says it
-     * @param {string} model.lastDraw - the last card you took or lost, or ''
-     * @param {string} model.result - the end-of-game message, or ''
-     * @param {{ isYou: boolean, name: string|null, canStart: boolean, startLabel?: string }} model.host
+     * Draws the table. Every field but `seats` is optional.
+     * @param {object} next
+     * @param {object[]} next.seats - everyone, you included, clockwise:
+     *   `{ name, isYou, turn, ring: 'lost'|'won', highlight, heldOut, tag, tagTone: 'soft',
+     *   detail, tone: 'good'|'bad', dim, cards: { count, faces }, onCard(index), cardLabel(index),
+     *   onTap(), tapLabel }`. `heldOut` has them hold their cards out to you; `onCard` makes those
+     *   cards tappable, `onTap` the whole seat.
+     * @param {string} next.status - what's happening
+     * @param {string} [next.say] - the latest news for you
+     * @param {{ draw?: object, discard?: object }} [next.piles] - draw: `{ count, active, onTap,
+     *   label, name, verb }`; discard: `{ count, top }`
+     * @param {string} [next.feltTitle] - big words on the felt when there are no piles
+     * @param {{ cards: object[], label: string, fresh?: { card: object, key: string },
+     *   onCard?: (card: object) => void, isSelected?: (card: object) => boolean, locked?: boolean }} [next.hand]
+     *   - `onCard` makes your cards tappable (to select them)
+     * @param {{ trick?: { cards: object[], label: string } }} [next.piles] - also the cards played
+     *   this round, face up
+     * @param {{ prompt: string, cards?: object[], buttons: object[] }} [next.actions] - buttons:
+     *   `{ label, onClick, pressed, disabled, local, ariaLabel }`
+     * @param {string[]} [next.notes] - things only you know
+     * @param {boolean} [next.night] - darkens the room
+     * @param {boolean} [next.lowerHand] - keeps your hand lowered, to make room for the choices
+     * @param {boolean} [next.reach] - lowers your hand when the highlighted player is behind it
+     * @param {{ name: string, text: string, strong?: boolean }} [next.edge] - who to point to
+     *   when they're out of view
+     * @param {{ text: string, lost: boolean }} [next.result]
+     * @param {{ isYou: boolean, name: string|null, canStart: boolean, startLabel?: string }} [next.host]
+     * @param {string[]} [next.log]
      */
-    function render(model) {
-      game = model.game;
+    function render(next) {
+      model = next;
       clearPending();
       renderSeats();
       renderPiles();
       renderHand();
-      setText(statusText, model.status);
-      say.hidden = !model.lastDraw;
-      setText(say, model.lastDraw);
-      logList.replaceChildren(...[...game.log].reverse().map((line) => make('li', '', line)));
-      renderResult(model.result, model.host);
+      renderActions();
+      setText(statusText, model.status ?? '');
+      say.hidden = !model.say;
+      setText(say, model.say ?? '');
+      notes.hidden = !model.notes?.length;
+      notes.replaceChildren(...(model.notes ?? []).map((line) => make('li', '', line)));
+      root.classList.toggle('tv--night', Boolean(model.night));
+      logList.replaceChildren(...[...(model.log ?? [])].reverse().map((line) => make('li', '', line)));
+      renderResult();
       edgeKey = '';
       setView(view);
     }
 
-    /** How far your hand is lowered. On your turn it gets out of the way of the cards you take from. */
+    /** How far your hand is lowered: by how you look, or to make room for what you need to tap. */
     function handDropFor(v) {
-      const target = seats.find((seat) => seat.isTarget);
-      const reaching = target && Math.abs(target.yaw - v.yaw) < HAND_COVERS ? REACH_DROP : 0;
-      return Math.max(handDrop(v), reaching);
+      let needed = model?.lowerHand ? LOWERED : 0;
+      if (model?.reach) {
+        // Held up, your hand covers the whole screen, so it makes way whenever they're in view.
+        const target = seats.find((seat) => seat.highlight);
+        if (target && Math.abs(target.yaw - v.yaw) < halfFov + 8) needed = LOWERED;
+      }
+      return Math.max(handDrop(v), needed);
     }
 
     /** @param {{ pitch: number, yaw: number }} next */
@@ -482,7 +630,8 @@ window.TableView = (() => {
         dropTimer = setTimeout(() => fan.classList.remove('tv-hand__fan--easing'), 400);
       }
       drop = nextDrop;
-      fan.style.transform = `translateY(${drop * 112}px) rotateX(${drop * 28}deg)`;
+      const shrink = 1 + (handFold.k - 1) * drop;
+      fan.style.transform = `translateY(${handFold.ty * drop}px) scale(${shrink}) rotateX(${drop * 28}deg)`;
       for (const seat of seats) {
         const behind = Math.abs(seat.yaw - view.yaw) > halfFov + SEAT_REACH;
         if (behind !== seat.behind) {
@@ -496,7 +645,7 @@ window.TableView = (() => {
       updateEdge();
     }
 
-    /** @param {number|null} fraction - turn time left, or null when no turn is running */
+    /** @param {number|null} fraction - time left, or null when nothing is timed */
     function setTimer(fraction, low = false) {
       timerBar.hidden = fraction === null;
       if (fraction !== null) {
@@ -504,7 +653,7 @@ window.TableView = (() => {
         timerFill.classList.toggle('tv-status__fill--low', low);
       }
       for (const seat of seats) {
-        seat.ring.style.setProperty('--tv-left', String(fraction !== null && seat.isTurn ? fraction : 1));
+        seat.ring.style.setProperty('--tv-left', String(fraction !== null && seat.turn ? fraction : 1));
       }
     }
 
@@ -552,14 +701,21 @@ window.TableView = (() => {
       const { clientWidth: width, clientHeight: height } = root;
       if (!width || !height) return;
       scale = height / SCENE_H;
-      const sceneWidth = width / scale;
+      const resized = Math.round(width / scale) !== Math.round(sceneWidth);
+      sceneWidth = width / scale;
       scene.style.width = `${sceneWidth}px`;
       scene.style.transform = `scale(${scale})`;
       root.style.setProperty('--tv-s', String(scale));
       halfFov = Math.atan(sceneWidth / 2 / LENS) / RAD;
+      if (resized && model) renderHand(true);
       setView(view);
     }
     new ResizeObserver(layout).observe(root);
+    // Browsers scroll even a clipped box to show a focused element; the table must never move.
+    root.addEventListener('scroll', (event) => {
+      event.target.scrollTop = 0;
+      event.target.scrollLeft = 0;
+    }, true);
 
     return {
       /** The element to drag and focus to look around. */
@@ -578,5 +734,5 @@ window.TableView = (() => {
     };
   }
 
-  return { create, LIMITS, Pose };
+  return { create, LIMITS, Pose, MAX_PLAYERS };
 })();
