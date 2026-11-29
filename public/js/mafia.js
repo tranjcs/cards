@@ -233,6 +233,17 @@ window.MafiaView = (() => {
     return game.stage === 'night' ? `Night ${game.round} ends` : 'Voting closes';
   }
 
+  /** "Doctor" */
+  function roleName(role) {
+    return ROLES[role].name;
+  }
+
+  /** "You're the Doctor", for your own role card. */
+  function roleLine(game) {
+    const { you } = ROLES[game.you.role];
+    return game.you.isAlive || game.result ? you : `${you}, and you're out.`;
+  }
+
   /** @returns {{ text: string, lost: boolean }} the end-of-game banner */
   function result(game) {
     const lost = game.isPlaying && !game.result.youWon;
@@ -241,5 +252,5 @@ window.MafiaView = (() => {
     return { text: `${WINNERS[game.result.winner]}${outcome}`, lost };
   }
 
-  return { render, seats, statusText, timerLabel, result };
+  return { render, seats, statusText, timerLabel, result, stageTitle, roleName, roleLine };
 })();

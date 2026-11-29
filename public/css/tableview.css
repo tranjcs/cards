@@ -24,6 +24,7 @@ body[data-view="table"] .layout { display: none; }
   inset: 0;
   z-index: 10;
   overflow: hidden;
+  overflow: clip; /* never scrolls, even to show a focused seat */
   background: var(--tv-room-lo);
   color: var(--fg);
   -webkit-user-select: none;
@@ -38,6 +39,7 @@ body[data-view="table"] .layout { display: none; }
   top: 0;
   height: 390px;
   overflow: hidden;
+  overflow: clip;
   transform-origin: 0 0;
   perspective-origin: 50% 50%;
   background: var(--tv-room-lo);
@@ -183,7 +185,8 @@ button.tv-pile:disabled { cursor: default; }
   opacity: 0;
 }
 .tv-seat--turn .tv-seat__ring { opacity: 1; }
-.tv-seat--loser .tv-seat__ring { opacity: 1; background: var(--lost); }
+.tv-seat--lost .tv-seat__ring { opacity: 1; background: var(--lost); }
+.tv-seat--won .tv-seat__ring { opacity: 1; background: var(--safe); }
 .tv-seat__plate {
   position: absolute;
   left: 50%;
@@ -198,10 +201,14 @@ button.tv-pile:disabled { cursor: default; }
 }
 .tv-seat__plate b { font-weight: 750; }
 .tv-seat__plate span { color: var(--tv-hud-muted); font-weight: 600; }
-.tv-seat--turn .tv-seat__plate { box-shadow: 0 0 0 4px var(--turn); }
-.tv-seat--safe .tv-seat__plate span { color: var(--safe); }
-.tv-seat--loser .tv-seat__plate { box-shadow: 0 0 0 4px var(--lost); }
-.tv-seat--safe .tv-seat__body, .tv-seat--safe .tv-seat__head { filter: grayscale(0.7) brightness(0.85); }
+.tv-seat__plate .tv-seat__detail--good { color: var(--safe); }
+.tv-seat__plate .tv-seat__detail--bad { color: var(--danger); }
+/* Players you can tap get a soft ring; the one you picked, or whose turn it is, a solid one. */
+.tv-seat--choosable .tv-seat__plate { box-shadow: 0 0 0 3px color-mix(in srgb, var(--turn) 55%, transparent); }
+.tv-seat--turn .tv-seat__plate, .tv-seat--highlight .tv-seat__plate { box-shadow: 0 0 0 4px var(--turn); }
+.tv-seat--lost .tv-seat__plate { box-shadow: 0 0 0 4px var(--lost); }
+.tv-seat--won .tv-seat__plate { box-shadow: 0 0 0 4px var(--safe); }
+.tv-seat--dim .tv-seat__body, .tv-seat--dim .tv-seat__head, .tv-seat--dim .tv-seat__fan { filter: grayscale(0.7) brightness(0.85); }
 .tv-seat__fan {
   position: absolute;
   left: 130px;
@@ -213,7 +220,7 @@ button.tv-pile:disabled { cursor: default; }
   --card-w: 58px;
   --card-h: 82px;
 }
-.tv-seat--target .tv-seat__fan { transform: translateY(-8px) scale(1.34); }
+.tv-seat--held-out .tv-seat__fan { transform: translateY(-8px) scale(1.34); }
 .tv .card.tv-fan__card {
   position: absolute;
   left: calc(var(--card-w) / -2);
@@ -221,8 +228,8 @@ button.tv-pile:disabled { cursor: default; }
   transform-origin: 50% 240%;
   transition: translate 0.15s ease;
 }
-.tv-seat--target .tv-fan__card { box-shadow: 0 0 0 3px var(--turn), 0 6px 14px rgba(0, 0, 0, 0.4); }
-.tv-seat--target .tv-fan__card:hover { translate: 0 -10px; }
+.tv-seat--held-out .tv-fan__card { box-shadow: 0 0 0 3px var(--turn), 0 6px 14px rgba(0, 0, 0, 0.4); }
+.tv-seat--held-out .tv-fan__card:hover { translate: 0 -10px; }
 .tv-seat__chip {
   position: absolute;
   left: 50%;
@@ -247,9 +254,45 @@ button.tv-pile:disabled { cursor: default; }
   border-top: 0;
   border-bottom-color: var(--turn);
 }
+.tv-seat__chip--soft { background: var(--tv-hud-solid); color: var(--turn); box-shadow: 0 0 0 3px var(--turn); }
+.tv-seat__chip--soft::after { display: none; }
+/* Covers the whole seat when you tap a player rather than their cards. */
+.tv-seat__hit {
+  position: absolute;
+  inset: -10px;
+  padding: 0;
+  border: 0;
+  border-radius: 48px;
+  background: transparent;
+  cursor: pointer;
+}
+.tv-seat__hit:focus-visible { outline: 6px solid var(--accent); }
+
+/* Words on the felt when there are no piles, like "Night 2". */
+.tv-felt__title {
+  margin: 0;
+  color: var(--felt-ink);
+  font-size: 64px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+
+/* Night falls on the room, but not on your hand or the controls. */
+.tv-dusk {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: radial-gradient(130% 90% at 50% 40%, rgba(16, 20, 52, 0.35), rgba(6, 8, 24, 0.7));
+  opacity: 0;
+  transition: opacity 1.2s ease;
+  pointer-events: none;
+}
+.tv--night .tv-dusk { opacity: 1; }
 
 /* Taps wait for the server's answer. */
-.tv--pending .tv-fan__card, .tv--pending .tv-pile--draw { pointer-events: none; }
+.tv--pending .tv-fan__card, .tv--pending .tv-pile--draw, .tv--pending .tv-seat__hit, .tv--pending .tv-choice { pointer-events: none; }
 
 /* Your hand: held in front of you, so it doesn't turn with the room. */
 .tv-hand {
@@ -421,17 +464,60 @@ button.tv-pile:disabled { cursor: default; }
 .tv-result__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
 .tv-result__wait { margin: 0; color: var(--tv-hud-muted); }
 
-.tv-handlabel, .tv-motion {
+/* Choices that aren't a tap on the table, above your lowered hand. */
+.tv-actions {
   position: absolute;
+  left: 50%;
+  bottom: calc(var(--tv-safe-b) + 56px);
+  width: max-content;
+  max-width: min(520px, calc(100% - 2 * var(--tv-safe-l) - 220px));
+  transform: translateX(-50%);
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: var(--tv-hud-solid);
+  box-shadow: 0 0 0 2px var(--turn), 0 10px 24px rgba(0, 0, 0, 0.3);
+  text-align: center;
+}
+.tv-actions__prompt { margin: 0; font-weight: 650; }
+.tv-actions__buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.tv-actions__buttons:empty { display: none; }
+.tv-choice {
+  padding: 7px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--tv-hud-fg);
+  color: var(--tv-hud-solid);
+  font-size: 13px;
+  font-weight: 750;
+  cursor: pointer;
+}
+.tv-choice[aria-pressed="true"] { background: var(--turn); color: var(--tv-ink); }
+
+.tv-bottom-left {
+  position: absolute;
+  left: var(--tv-safe-l);
   bottom: var(--tv-safe-b);
+  max-width: 260px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.tv-notes { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+.tv-notes li, .tv-handlabel, .tv-motion {
   padding: 5px 11px;
   border-radius: 999px;
   background: var(--tv-hud-bg);
   font-size: 12px;
   font-weight: 700;
 }
-.tv-handlabel { left: var(--tv-safe-l); }
+.tv-notes li { border-radius: 12px; font-weight: 650; }
 .tv-motion {
+  position: absolute;
+  bottom: var(--tv-safe-b);
   right: var(--tv-safe-r);
   display: flex;
   align-items: center;

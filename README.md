@@ -68,24 +68,6 @@ Old Maid rules as implemented:
 
 If a player leaves mid-game, their cards go to the next player clockwise.
 
-**Old Maid on a phone held sideways.** Players on a phone in landscape get a first-person
-**table view** instead of the flat layout:
-
-- **Hold the phone up** and your hand fills the bottom of the screen, with the other players
-  across the table.
-- **Tilt it down a little** and your hand lowers to a strip, showing the draw pile and discards.
-- **Turn left or right** to see everyone else in their seats, clockwise in turn order. The next
-  player, the one you usually take from, sits on your left. On your turn they hold their cards
-  out with a "Take a card" tag; tap one, or tap the draw pile.
-
-The phone's motion sensor moves the view (iPhones ask for permission once, from a button);
-dragging and the arrow keys work too. **Recenter** makes however you're holding the phone count
-as looking straight ahead. The seat bar at the top shows where everyone sits; tap a seat to turn
-to that player. **Flat view** switches back to the normal layout (remembered per browser), and a
-**Table view** button in the header switches again. The other games, portrait screens, tablets,
-computers, people watching and the lobby always use the normal layout. It's plain DOM with CSS
-3D transforms, so it needs no library and works under the strict Content-Security-Policy.
-
 Pusoy Dos ("Big Two") rules as implemented:
 
 1. Cards rank **3 (lowest)** up to K, A, **2 (highest)**; suits break ties: ♣ < ♠ < ♥ < ♦.
@@ -159,6 +141,38 @@ implemented:
    match the town in number. Then every card is shown.
 
 Players who are out, and anyone who joined late, watch without acting.
+
+### Playing on a phone held sideways
+
+On a phone in landscape, players of **Old Maid**, **Go Fish** and **Mafia** get a first-person
+**table view** instead of the normal layout:
+
+- **Hold the phone up** and your hand fills the bottom of the screen, with the other players
+  across the table.
+- **Tilt it down a little** and your hand lowers to a strip, showing the piles on the felt.
+- **Turn left or right** to see everyone else in their seats, clockwise in turn order, so the
+  next player sits on your left.
+
+What you tap depends on the game:
+
+- **Old Maid**: on your turn the player you take from holds their cards out with a "Take a card"
+  tag; tap one, or tap the draw pile.
+- **Go Fish**: players you can ask have an "Ask" tag; tap one to ask them, then pick a rank from
+  the bar at the bottom. When nobody has cards to ask, tap the pond to go fish. Books show on
+  each player's name plate.
+- **Mafia**: tap a player to pick them at night or vote for them by day; "Yourself" and "Nobody"
+  are buttons at the bottom when you may choose them. Your role card is in your hand, the room
+  darkens at night, and the felt shows which night or day it is.
+
+The phone's motion sensor moves the view (iPhones ask for permission once, from a button);
+dragging and the arrow keys work too. Small wobbles are ignored and tilting is scaled down, so the
+view stays calm in your hand. **Recenter** makes however you're holding the phone count as
+looking straight ahead. The seat bar at the top shows where everyone sits; tap a seat to turn to
+that player. **Flat view** switches back to the normal layout (remembered per browser), and a
+**Table view** button in the header switches again. Pusoy Dos, games of more than 10 players,
+portrait screens, tablets, computers, people watching and the lobby always use the normal layout.
+It's plain DOM with CSS 3D transforms, so it needs no library and works under the strict
+Content-Security-Policy.
 
 The server is
 authoritative: it validates every action, and each client only ever receives its own hand
@@ -307,13 +321,14 @@ scripts/
 public/
   index.html             Game page
   css/style.css          Styles (light/dark, phone layout)
-  css/tableview.css      Styles for Old Maid's sideways-phone table view
+  css/tableview.css      Styles for the sideways-phone table view
   js/cards.js            Renders playing cards
   js/handArranger.js     Arranging your own hand: by value, by suit, or by dragging
   js/mafia.js            Mafia's news, pick/vote bar and role card
   js/client.js           Browser client
   js/look.js             Where the player is looking: motion sensor, dragging, arrow keys
-  js/tableview.js        Old Maid's first-person 3D table for phones held sideways (CSS 3D)
+  js/tableview.js        First-person 3D table for phones held sideways (CSS 3D); knows no game's rules
+  js/tablegames.js       What the table view draws for Old Maid, Go Fish and Mafia
 test/                    Unit tests for every class, plus Socket.IO integration tests
 ```
 

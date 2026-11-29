@@ -1,4 +1,4 @@
-/* global io, CardView, HandArranger, MafiaView, TableView, LookControls */
+/* global io, CardView, HandArranger, MafiaView, TableView, TableGames, LookControls */
 'use strict';
 
 (() => {
@@ -60,7 +60,7 @@
     },
   };
 
-  // Whether Old Maid on a phone held sideways shows the table view or the normal layout.
+  // Whether a phone held sideways shows the table view or the normal layout.
   // Kept per browser; without storage the table view is used.
   const viewPreference = {
     get() {
@@ -707,14 +707,12 @@
     ui.voteKick.setAttribute('aria-pressed', String(hostVote.youVoted));
   }
 
-  // ---- Old Maid's table view (phones held sideways) ----------------------------
+  // ---- the table view (phones held sideways) -------------------------------------
 
   const landscapePhone = window.matchMedia('(orientation: landscape) and (pointer: coarse) and (max-height: 500px)');
   let tableOn = false;
 
   const tableView = TableView.create(ui.tableView, {
-    take: (index) => socket.emit(Events.DRAW_FROM_PLAYER, index),
-    draw: () => socket.emit(Events.DRAW_FROM_PILE),
     turnTo: (yaw) => look.turnTo(yaw),
     handTap: (lowered) => look.setPose(lowered ? TableView.Pose.HAND : TableView.Pose.TABLE),
     recenter: () => look.recenter(),
@@ -734,10 +732,24 @@
     onMotion: (motion) => tableView.setMotion(motion),
   });
 
-  /** Shows Old Maid players on a phone held sideways the table view, unless they chose the normal layout. */
+  // The moves each game's table can make (see public/js/tablegames.js).
+  const tableMoves = {
+    take: (index) => socket.emit(Events.DRAW_FROM_PLAYER, index),
+    draw: () => socket.emit(Events.DRAW_FROM_PILE),
+    goFish: () => socket.emit(Events.GO_FISH),
+    ask: (seat, rank) => socket.emit(Events.ASK, { seat, rank }),
+    pick: (publicId) => socket.emit(Events.NIGHT_PICK, publicId),
+    vote: (publicId) => socket.emit(Events.DAY_VOTE, publicId),
+  };
+
+  /**
+   * Shows players on a phone held sideways the table view, unless they chose the normal
+   * layout. Only games with a table (Old Maid, Go Fish, Mafia) and up to ten players have one.
+   */
   function syncTableView() {
     const game = lastState?.game;
-    const available = Boolean(landscapePhone.matches && game?.isPlaying && game.type === GameType.OLD_MAID);
+    const available = Boolean(landscapePhone.matches && game?.isPlaying && TableGames[game.type]
+      && game.seats.length <= TableView.MAX_PLAYERS);
     const on = available && viewPreference.get() !== 'flat';
     ui.viewTable.hidden = !available || on;
     if (on !== tableOn) {
@@ -755,13 +767,25 @@
     if (on) renderTableView(lastState);
   }
 
+  function tableResult(game) {
+    if (!game.result) return null;
+    if (game.type === GameType.MAFIA) return MafiaView.result(game);
+    if (game.type === GameType.GO_FISH) {
+      const { winners, youWon } = game.result;
+      return { text: goFishResultText(game.result), lost: Boolean(winners.length && !youWon) };
+    }
+    return { text: oldMaidResultText(game.result), lost: Boolean(game.result.youLost) };
+  }
+
   function renderTableView(state) {
     const { game } = state;
-    tableView.render({
-      game,
+    tableView.render(TableGames[game.type](game, {
       status: statusText(state),
       lastDraw: lastDrawText(game),
-      result: game.result ? oldMaidResultText(game.result) : '',
+      result: tableResult(game),
+      act: tableMoves,
+      rankPlural,
+      rerender: () => renderTableView(lastState),
       host: {
         isYou: state.you.isHost,
         name: state.host,
@@ -769,7 +793,7 @@
         // "Play again" only if it's the same game; the host may have picked another.
         startLabel: state.settings.game === game.type ? 'Play again' : 'Start game',
       },
-    });
+    }));
   }
 
   // ---- render --------------------------------------------------------------
