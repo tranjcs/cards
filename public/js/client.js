@@ -1,6 +1,7 @@
-/* global io, CardView, HandArranger, MafiaView, TableView, TableGames, LookControls */
+/* global io, CardView, HandArranger, MafiaView, TableView, TableGames, LookControls, LobbyView, Cards */
 'use strict';
 
+/** The room page at /room/:code: the lobby (js/lobby.js) before a game, the card table during one. */
 (() => {
   // Keep in sync with src/constants.js.
   const Phase = { LOBBY: 'lobby', PLAYING: 'playing', FINISHED: 'finished' };
@@ -9,6 +10,7 @@
     ERROR: 'action-error',
     KICKED: 'kicked',
     UPDATE_SETTINGS: 'update-settings',
+    SET_READY: 'set-ready',
     START_GAME: 'start-game',
     END_GAME: 'end-game',
     KICK_PLAYER: 'kick-player',
@@ -40,8 +42,10 @@
     banned: 'You were kicked from this room recently. Try again in a few minutes.',
     'room-full': 'The room is full. Try again later.',
     'too-many-connections': 'Too many tabs are open from your network. Close one and rejoin.',
+    'no-room': "This room doesn't exist. It may have closed, or the code is wrong.",
   };
-  const NAME_KEY = 'cards:name';
+  // Refusals where trying the same room again won't help.
+  const FINAL_KICKS = new Set(['no-room', 'banned']);
   const VIEW_KEY = 'cards:view';
   const HEARTBEAT_MS = 60 * 1000;
   const TOAST_MS = 3500;
@@ -49,16 +53,26 @@
   const AUTO_MAFIA = 0;
   const DAY_MINUTES = [1, 2, 3, 5, 7, 10];
 
+  const code = Cards.parseRoomCode(window.location.pathname);
+  if (!code) {
+    window.location.replace('/');
+    return;
+  }
+
+  // The name this tab was given in this room, so a reload or reconnect gets it back.
   // sessionStorage is per tab, so each tab is its own player. It can throw in
   // private windows or with storage blocked; the game works without it.
+  const SEAT_KEY = `cards:seat:${code}`;
   const storage = {
     get() {
-      try { return sessionStorage.getItem(NAME_KEY); } catch { return null; }
+      try { return sessionStorage.getItem(SEAT_KEY); } catch { return null; }
     },
     set(value) {
-      try { sessionStorage.setItem(NAME_KEY, value); } catch { /* ignore */ }
+      try { sessionStorage.setItem(SEAT_KEY, value); } catch { /* ignore */ }
     },
   };
+  /** The name typed into the join dialog, in case storage is blocked. */
+  let typedName = null;
 
   // Whether a phone held sideways shows the table view or the normal layout.
   // Kept per browser; without storage the table view is used.
@@ -71,8 +85,12 @@
     },
   };
 
-  // Send the saved name on every (re)connect so the server can give it back.
-  const socket = io({ auth: (cb) => cb({ name: storage.get() }) });
+  // Connects once we know the room exists and the player has a name (see start() below).
+  // Sends the saved name on every (re)connect so the server can give it back.
+  const socket = io({
+    autoConnect: false,
+    auth: (cb) => cb({ room: code, name: storage.get() ?? Cards.prefs.getName() ?? typedName ?? '' }),
+  });
 
   const $ = (id) => document.getElementById(id);
   const ui = {
@@ -146,6 +164,8 @@
     rejoin: $('rejoin'),
     viewTable: $('view-table'),
     tableView: $('table-view'),
+    drawerCode: $('drawer-code'),
+    drawerCopyLink: $('drawer-copy-link'),
   };
 
   /** Creates an element with a class and optional text. */
@@ -845,6 +865,7 @@
     renderGuestControls(state);
     renderList(ui.activity, [...state.activity].reverse());
     syncTableView();
+    lobby.render(state);
   }
 
   /** The latest state from the server, for re-rendering local changes (card picks). */
@@ -942,10 +963,12 @@
     showToast(message);
     tableView.clearPending();
   });
-  socket.on(Events.KICKED, ({ reason }) => {
+  function showRemoved(reason) {
     ui.kickedMessage.textContent = KICK_MESSAGES[reason] ?? 'You were removed from the room.';
+    ui.rejoin.hidden = FINAL_KICKS.has(reason);
     ui.kicked.hidden = false;
-  });
+  }
+  socket.on(Events.KICKED, ({ reason }) => showRemoved(reason));
   socket.on('connect', () => { ui.status.textContent = 'Connected.'; });
   socket.on('disconnect', () => {
     ui.status.textContent = 'Disconnected. Reconnecting…';
@@ -964,4 +987,47 @@
   for (const type of ['pointerdown', 'keydown', 'scroll']) {
     window.addEventListener(type, heartbeat, { passive: true });
   }
+
+  // ---- the lobby and joining --------------------------------------------------
+
+  const lobby = LobbyView.create({
+    code,
+    toast: showToast,
+    act: {
+      setReady: (ready) => socket.emit(Events.SET_READY, ready),
+      start: () => socket.emit(Events.START_GAME),
+      updateSettings: (changes) => socket.emit(Events.UPDATE_SETTINGS, changes),
+      kick: (publicId) => socket.emit(Events.KICK_PLAYER, publicId),
+      voteKickHost: () => socket.emit(Events.VOTE_KICK_HOST),
+    },
+  });
+
+  ui.drawerCode.textContent = code;
+  ui.drawerCopyLink.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}/room/${code}`);
+      showToast('Invite link copied');
+    } catch {
+      showToast(`Couldn't copy automatically. The room code is ${code}.`);
+    }
+  });
+
+  /** Checks the room exists, asks a newcomer for their name, then connects. */
+  async function start() {
+    let summary = null;
+    try {
+      const res = await fetch(`/api/rooms/${code}`);
+      if (res.status === 404) {
+        showRemoved('no-room');
+        return;
+      }
+      if (res.ok) summary = await res.json();
+    } catch {
+      // Offline or the server is restarting; Socket.IO will keep trying.
+    }
+    if (storage.get() === null && Cards.prefs.getName() === null) typedName = await lobby.askName(summary);
+    socket.connect();
+  }
+
+  start();
 })();

@@ -8,6 +8,8 @@ const { server, io } = createApp({
   hostKickVotes: config.hostKickVotes,
   idleTimeoutMs: config.idleTimeoutMs,
   maxRoomSize: config.maxRoomSize,
+  maxRooms: config.maxRooms,
+  emptyRoomTtlMs: config.emptyRoomTtlMs,
   maxConnectionsPerIp: config.maxConnectionsPerIp,
   kickBanMs: config.kickBanMs,
   oneVotePerIp: config.oneVotePerIp,

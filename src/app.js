@@ -5,6 +5,9 @@ const path = require('node:path');
 const express = require('express');
 const { Server } = require('socket.io');
 const { Room } = require('./room/Room');
+const { RoomRegistry } = require('./room/RoomRegistry');
+const { normalizeRoomCode } = require('./room/roomCode');
+const { createApi } = require('./api');
 const { ActionError } = require('./errors');
 const { Events, KickReason } = require('./constants');
 const { RateLimiter } = require('./net/RateLimiter');
@@ -12,7 +15,9 @@ const { ConnectionLimiter } = require('./net/ConnectionLimiter');
 const { clientAddress, isSameOrigin, securityHeaders } = require('./net/requests');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+const ROOM_PAGE = path.join(PUBLIC_DIR, 'room.html');
 const DEFAULT_IDLE_TIMEOUT_MS = 20 * 60 * 1000;
+const ROOM_SWEEP_MS = 30 * 1000;
 // Client messages are tiny (a number, a few card ids or a small object); refuse anything bigger.
 const MAX_MESSAGE_BYTES = 4 * 1024;
 const RATE_LIMIT = Object.freeze({ capacity: 20, perSecond: 5 });
@@ -24,6 +29,7 @@ const RATE_LIMIT = Object.freeze({ capacity: 20, perSecond: 5 });
  */
 const ACTIONS = Object.freeze({
   [Events.UPDATE_SETTINGS]: (room, id, settings) => room.updateSettings(id, settings),
+  [Events.SET_READY]: (room, id, ready) => room.setReady(id, ready),
   [Events.START_GAME]: (room, id) => room.startGame(id),
   [Events.END_GAME]: (room, id) => room.endGame(id),
   [Events.KICK_PLAYER]: (room, id, publicId) => room.kick(id, publicId),
@@ -46,10 +52,16 @@ const JOIN_REFUSALS = Object.freeze({
 
 /**
  * Creates the HTTP + Socket.IO server without starting it.
+ *
+ * Pages: `/` (home: pick a game, create or join a room) and `/room/:code` (the room's
+ * lobby and table). Clients connect to Socket.IO with `auth: { room, name }`.
+ *
  * @param {object} [options]
  * @param {number} [options.turnTimeoutMs]
  * @param {number} [options.hostKickVotes]
- * @param {number} [options.maxRoomSize]
+ * @param {number} [options.maxRoomSize] - people in one room at once
+ * @param {number} [options.maxRooms] - rooms open at once
+ * @param {number} [options.emptyRoomTtlMs] - how long an empty room stays open
  * @param {number} [options.maxConnectionsPerIp] - 0 for unlimited
  * @param {number} [options.kickBanMs]
  * @param {boolean} [options.oneVotePerIp]
@@ -57,12 +69,15 @@ const JOIN_REFUSALS = Object.freeze({
  * @param {number} [options.idleTimeoutMs] - disconnect a client that reports no activity for this long
  * @param {number} [options.idleCheckMs] - how often to look for idle clients
  * @param {import('./random').Rng} [options.rng]
- * @returns {{ server: http.Server, io: Server, room: Room }}
+ * @param {{ capacity: number, perSecond: number }} [options.createRoomLimit] - rooms each IP may open
+ * @returns {{ server: http.Server, io: Server, rooms: RoomRegistry }}
  */
 function createApp({
   turnTimeoutMs,
   hostKickVotes,
   maxRoomSize,
+  maxRooms,
+  emptyRoomTtlMs,
   maxConnectionsPerIp = 0,
   kickBanMs,
   oneVotePerIp,
@@ -70,12 +85,9 @@ function createApp({
   idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
   idleCheckMs = Math.min(30 * 1000, idleTimeoutMs),
   rng,
+  createRoomLimit,
 } = {}) {
   const app = express();
-  app.disable('x-powered-by');
-  app.use(securityHeaders);
-  app.use(express.static(PUBLIC_DIR));
-
   const server = http.createServer(app);
   const io = new Server(server, {
     maxHttpBufferSize: MAX_MESSAGE_BYTES,
@@ -91,18 +103,43 @@ function createApp({
     socket.disconnect(true);
   };
 
-  const room = new Room({
-    turnTimeoutMs,
-    hostKickVotes,
-    maxMembers: maxRoomSize,
-    kickBanMs,
-    oneVotePerAddress: oneVotePerIp,
+  const rooms = new RoomRegistry({
+    maxRooms,
+    emptyRoomTtlMs,
     rng,
-    onKick: disconnect,
-    onChange: () => {
-      for (const id of room.memberIds) io.to(id).emit(Events.STATE, room.stateFor(id));
+    createRoom: (code, game) => {
+      const room = new Room({
+        code,
+        game,
+        turnTimeoutMs,
+        hostKickVotes,
+        maxMembers: maxRoomSize,
+        kickBanMs,
+        oneVotePerAddress: oneVotePerIp,
+        rng,
+        onKick: disconnect,
+        onChange: () => {
+          for (const id of room.memberIds) io.to(id).emit(Events.STATE, room.stateFor(id));
+        },
+      });
+      return room;
     },
   });
+
+  const roomSweep = setInterval(() => rooms.sweep(), ROOM_SWEEP_MS);
+  roomSweep.unref();
+
+  app.disable('x-powered-by');
+  app.use(securityHeaders);
+  app.use('/api', createApi({ rooms, trustedProxyHops, createRoomLimit }));
+  app.get('/room/:code', (req, res) => {
+    const code = normalizeRoomCode(req.params.code);
+    if (!code) return res.redirect('/');
+    // Invite links typed by hand may be in lower case.
+    if (code !== req.params.code) return res.redirect(`/room/${code}`);
+    return res.sendFile(ROOM_PAGE);
+  });
+  app.use(express.static(PUBLIC_DIR));
 
   const connections = new ConnectionLimiter(maxConnectionsPerIp);
 
@@ -124,11 +161,16 @@ function createApp({
       disconnect(socket, KickReason.TOO_MANY_CONNECTIONS);
       return;
     }
+    const room = rooms.get(socket.handshake.auth?.room);
     socket.on('disconnect', () => {
       connections.release(address);
       lastActive.delete(socket.id);
-      room.leave(socket.id);
+      room?.leave(socket.id);
     });
+    if (!room) {
+      disconnect(socket, KickReason.NO_ROOM);
+      return;
+    }
 
     try {
       room.join(socket.id, socket.handshake.auth?.name, address);
@@ -168,10 +210,11 @@ function createApp({
 
   server.on('close', () => {
     clearInterval(idleSweep);
-    room.dispose();
+    clearInterval(roomSweep);
+    rooms.dispose();
   });
 
-  return { server, io, room };
+  return { server, io, rooms };
 }
 
 module.exports = { createApp };

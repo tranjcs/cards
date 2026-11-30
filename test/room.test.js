@@ -26,6 +26,12 @@ describe('Room', () => {
     return room;
   };
   const joinAll = (...ids) => ids.forEach((id) => room.join(id));
+  const readyUp = (...ids) => ids.forEach((id) => room.setReady(id, true));
+  /** Readies every guest who isn't yet, then starts as `id`. */
+  const start = (id) => {
+    if (room.phase === Phase.LOBBY) readyUp(...room.memberIds.filter((m) => !room.isReady(m)));
+    room.startGame(id);
+  };
   const publicIdOf = (id) => room.members.get(id).publicId;
 
   beforeEach(() => {
@@ -53,8 +59,19 @@ describe('Room', () => {
       room.join('a');
       room.join('b', 'Player 7');
       room.join('c', 'Player 7'); // taken
-      room.join('d', '<script>'); // not a server-issued name
+      room.join('d', '');
       assert.deepEqual(room.stateFor('a').members.map((m) => m.name), ['Player 1', 'Player 7', 'Player 8', 'Player 9']);
+    });
+
+    it('lets players pick a name, numbering duplicates', () => {
+      room.join('a', 'Alex');
+      room.join('b', 'alex'); // names are unique regardless of case
+      room.join('c', '  Sam\u202E <b>Lee</b>  '); // markup and bidi overrides are dropped
+      room.join('d', 'A very long name indeed');
+      assert.deepEqual(room.stateFor('a').members.map((m) => m.name), ['Alex', 'alex 2', 'Sam bLeeb', 'A very long name']);
+      room.leave('b');
+      room.join('b2', 'alex 2'); // a reconnecting tab gets its numbered name back
+      assert.equal(room.members.get('b2').name, 'alex 2');
     });
 
     it('ignores a second join from the same connection', () => {
@@ -93,7 +110,7 @@ describe('Room', () => {
 
     it('lets only the host start the game, with at least two players', () => {
       assert.throws(() => room.startGame('b'), { code: 'not-host' });
-      room.startGame('a');
+      start('a');
       assert.equal(room.phase, Phase.PLAYING);
       assert.deepEqual(room.game.playerIds, ['a', 'b', 'c']);
       assert.throws(() => room.startGame('a'), { code: 'game-running' });
@@ -109,7 +126,7 @@ describe('Room', () => {
 
     it('deals the chosen number of cards', () => {
       room.updateSettings('a', { cardsPerPlayer: 4 });
-      room.startGame('a');
+      start('a');
       assert.equal(room.game.drawPile.size, 51 - 12);
     });
 
@@ -127,7 +144,7 @@ describe('Room', () => {
     });
 
     it('can kick a player mid-game; their cards go to the next player', () => {
-      room.startGame('a');
+      start('a');
       room.kick('a', publicIdOf('b'));
       const { game } = room;
       assert.equal(game.isSeated('b'), false);
@@ -136,11 +153,11 @@ describe('Room', () => {
     });
 
     it('can end a game and start another', () => {
-      room.startGame('a');
+      start('a');
       room.endGame('a');
       assert.equal(room.phase, Phase.LOBBY);
       assert.throws(() => room.endGame('a'), { code: 'no-game' });
-      room.startGame('a');
+      start('a');
       assert.equal(room.phase, Phase.PLAYING);
     });
   });
@@ -153,13 +170,13 @@ describe('Room', () => {
 
     it('starts Go Fish when the host picks it', () => {
       assert.equal(room.stateFor('b').settings.game, 'go-fish');
-      room.startGame('a');
+      start('a');
       assert.equal(room.stateFor('b').game.type, 'go-fish');
       assert.equal(room.game.drawPile.size, 52 - 21);
     });
 
     it("plays asks through the room and refuses Old Maid moves", () => {
-      room.startGame('a');
+      start('a');
       const id = room.game.currentPlayerId;
       assert.throws(() => room.drawFromPile(id), { code: 'wrong-game' });
       const target = room.game.targetsFor(id)[0];
@@ -170,7 +187,7 @@ describe('Room', () => {
     });
 
     it('times out turns and finishes', () => {
-      room.startGame('a');
+      start('a');
       while (!room.game.isOver) mock.timers.tick(room.turnTimeoutMs);
       assert.equal(room.phase, Phase.FINISHED);
       assert.ok(room.stateFor('a').game.result.winners.length >= 1);
@@ -178,8 +195,118 @@ describe('Room', () => {
 
     it("refuses Go Fish moves in Old Maid", () => {
       room.updateSettings('a', { game: 'old-maid' });
-      room.startGame('a');
+      start('a');
       assert.throws(() => room.goFish(room.game.currentPlayerId), { code: 'wrong-game' });
+    });
+  });
+
+  describe('readiness', () => {
+    beforeEach(() => joinAll('a', 'b', 'c'));
+
+    it('counts the host as ready and guests as not ready until they say so', () => {
+      const state = room.stateFor('b');
+      assert.deepEqual(state.members.map((m) => m.ready), [true, false, false]);
+      assert.deepEqual(state.ready, { count: 1, needed: 3 });
+      assert.equal(state.you.ready, false);
+      room.setReady('b', true);
+      assert.equal(room.stateFor('b').you.ready, true);
+      assert.deepEqual(room.stateFor('a').ready, { count: 2, needed: 3 });
+    });
+
+    it('only starts from the lobby once everyone is ready', () => {
+      room.setReady('b', true);
+      assert.equal(room.stateFor('a').canStart, false);
+      assert.throws(() => room.startGame('a'), { code: 'not-ready', message: 'Waiting for Player 3 to get ready.' });
+      room.setReady('c', true);
+      assert.equal(room.stateFor('a').canStart, true);
+      room.startGame('a');
+      assert.equal(room.phase, Phase.PLAYING);
+    });
+
+    it('lets a guest take back their ready', () => {
+      readyUp('b', 'c');
+      room.setReady('c', false);
+      assert.throws(() => room.startGame('a'), { code: 'not-ready' });
+    });
+
+    it('validates ready changes', () => {
+      assert.throws(() => room.setReady('b', 'yes'), { code: 'invalid-ready' });
+      assert.throws(() => room.setReady('a', true), { code: 'host-ready' });
+      assert.throws(() => room.setReady('nobody', true), { code: 'not-in-room' });
+      start('a');
+      assert.throws(() => room.setReady('b', false), { code: 'not-in-lobby' });
+    });
+
+    it('does not announce a change that changes nothing', () => {
+      room.setReady('b', true);
+      const before = changes;
+      room.setReady('b', true);
+      assert.equal(changes, before);
+    });
+
+    it('clears ready marks when a game starts; a rematch skips them, the lobby needs them again', () => {
+      start('a');
+      while (!room.game.isOver) mock.timers.tick(room.turnTimeoutMs);
+      assert.equal(room.phase, Phase.FINISHED);
+      assert.deepEqual(room.stateFor('a').ready, { count: 1, needed: 3 });
+      assert.equal(room.stateFor('a').canStart, true); // "Play again" straight away
+      room.endGame('a');
+      assert.equal(room.stateFor('a').canStart, false);
+      assert.throws(() => room.startGame('a'), { code: 'not-ready' });
+    });
+
+    it('forgets the ready mark of someone who leaves, and of a guest who becomes host', () => {
+      readyUp('b', 'c');
+      room.leave('a');
+      assert.equal(room.hostId, 'b');
+      assert.equal(room.ready.has('b'), false);
+      room.join('d');
+      assert.deepEqual(room.stateFor('b').ready, { count: 2, needed: 3 });
+    });
+
+    it('only waits for the people the chosen game would deal in', () => {
+      joinAll('d', 'e');
+      room.updateSettings('a', { game: 'pusoy-dos' }); // 2 to 4 players
+      readyUp('b', 'c', 'd'); // e is fifth, so they'd watch
+      assert.deepEqual(room.stateFor('a').ready, { count: 4, needed: 4 });
+      room.startGame('a');
+      assert.equal(room.game.playerIds.includes('e'), false);
+    });
+
+    it('complains about too few players before readiness', () => {
+      room.updateSettings('a', { game: 'mafia' }); // needs 4
+      assert.throws(() => room.startGame('a'), { code: 'player-count' });
+    });
+  });
+
+  describe('room info', () => {
+    it('describes itself for people about to join', () => {
+      create({ code: 'ABC234', game: 'go-fish' });
+      joinAll('a', 'b');
+      assert.deepEqual(room.summary(), {
+        code: 'ABC234',
+        game: { type: 'go-fish', title: 'Go Fish' },
+        players: 2,
+        maxPlayers: 10,
+        phase: Phase.LOBBY,
+        host: 'Player 1',
+      });
+      assert.deepEqual(room.stateFor('b').room, { code: 'ABC234', game: { type: 'go-fish', title: 'Go Fish' } });
+    });
+
+    it('rejects an unknown game', () => {
+      assert.throws(() => create({ game: 'chess' }), { code: 'invalid-settings' });
+    });
+
+    it('remembers since when it has been empty', () => {
+      assert.equal(room.isEmpty, true);
+      assert.equal(room.emptySince, 0);
+      mock.timers.tick(1000);
+      room.join('a');
+      assert.equal(room.emptySince, null);
+      mock.timers.tick(1000);
+      room.leave('a');
+      assert.equal(room.emptySince, 2000);
     });
   });
 
@@ -278,7 +405,7 @@ describe('Room', () => {
     it('keeps the game going after the host is voted out mid-game', () => {
       create({ hostKickVotes: 1 });
       joinAll('h', 'g1', 'g2');
-      room.startGame('h');
+      start('h');
       room.voteKickHost('g1');
       assert.equal(room.phase, Phase.PLAYING);
       assert.deepEqual(room.game.playerIds, ['g1', 'g2']);
@@ -288,7 +415,7 @@ describe('Room', () => {
   describe('playing', () => {
     beforeEach(() => {
       joinAll('a', 'b', 'c');
-      room.startGame('a');
+      start('a');
     });
 
     it('passes moves to the game and rejects moves out of turn', () => {
@@ -325,7 +452,7 @@ describe('Room', () => {
       assert.equal(room.phase, Phase.FINISHED);
       assert.ok(room.stateFor('a').game.result.loser);
       assert.equal(room.stateFor('a').canStart, true);
-      room.startGame('a');
+      start('a');
       assert.equal(room.phase, Phase.PLAYING);
     });
 
@@ -364,8 +491,9 @@ describe('Room', () => {
       assert.equal(room.stateFor('a').canStart, false);
       assert.throws(() => room.startGame('a'), { code: 'player-count' });
       room.join('d');
+      readyUp('b', 'c', 'd');
       assert.equal(room.stateFor('a').canStart, true);
-      room.startGame('a');
+      start('a');
       assert.ok(room.game instanceof MafiaGame);
       assert.equal(room.stateFor('a').game.type, GameType.MAFIA);
       assert.match(room.stateFor('a').activity.at(-1), /started a game of Mafia/);
@@ -373,11 +501,11 @@ describe('Room', () => {
 
     it('can switch games between games', () => {
       joinAll('a', 'b', 'c', 'd');
-      room.startGame('a');
+      start('a');
       assert.throws(() => room.updateSettings('a', { game: GameType.MAFIA }), { code: 'game-running' });
       room.endGame('a');
       room.updateSettings('a', { game: GameType.MAFIA });
-      room.startGame('a');
+      start('a');
       assert.equal(room.stateFor('a').game.type, GameType.MAFIA);
     });
   });
@@ -398,7 +526,7 @@ describe('Room', () => {
       create({ rng: seededRng(5) });
       joinAll(...everyone);
       room.updateSettings('a', { game: GameType.MAFIA, dayMinutes: 2 });
-      room.startGame('a');
+      start('a');
     });
 
     it('shows each player only their own role', () => {
@@ -484,7 +612,7 @@ describe('Room', () => {
     it('starts Pusoy Dos with at most four players; the rest watch', () => {
       room.updateSettings('a', { game: 'pusoy-dos' });
       assert.deepEqual(room.stateFor('a').limits, { minPlayers: 2, maxPlayers: 4 });
-      room.startGame('a');
+      start('a');
       assert.deepEqual(room.game.playerIds, ['a', 'b', 'c', 'd']);
       assert.equal(room.stateFor('e').game.type, 'pusoy-dos');
       assert.equal(room.stateFor('e').game.isPlaying, false);
@@ -493,7 +621,7 @@ describe('Room', () => {
 
     it('routes Pusoy Dos moves and rejects the other game\'s moves', () => {
       room.updateSettings('a', { game: 'pusoy-dos' });
-      room.startGame('a');
+      start('a');
       const { game } = room;
       const leader = game.currentPlayerId;
       assert.throws(() => room.drawFromPile(leader), { code: 'wrong-game' });
@@ -505,7 +633,7 @@ describe('Room', () => {
 
     it('plays a Pusoy Dos game to the end on timeouts', () => {
       room.updateSettings('a', { game: 'pusoy-dos' });
-      room.startGame('a');
+      start('a');
       while (!room.game.isOver) mock.timers.tick(room.turnTimeoutMs);
       assert.ok(room.stateFor('a').game.result.winner);
       assert.match(room.activity.join('\n'), /a move was made for them/);

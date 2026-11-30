@@ -15,9 +15,10 @@ const KickReason = Object.freeze({
   BANNED: 'banned', // recently kicked by the host
   ROOM_FULL: 'room-full', // the room is at capacity
   TOO_MANY_CONNECTIONS: 'too-many-connections', // too many tabs from one address
+  NO_ROOM: 'no-room', // no open room has the code they used
 });
 
-/** Socket.IO event names shared by server and client (keep in sync with public/js/client.js). */
+/** Socket.IO event names shared by server and client (keep in sync with public/js/room.js). */
 const Events = Object.freeze({
   // server -> client
   STATE: 'state',
@@ -25,6 +26,7 @@ const Events = Object.freeze({
   KICKED: 'kicked',
   // client -> server
   UPDATE_SETTINGS: 'update-settings',
+  SET_READY: 'set-ready',
   START_GAME: 'start-game',
   END_GAME: 'end-game',
   KICK_PLAYER: 'kick-player',

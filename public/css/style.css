@@ -935,6 +935,18 @@ button.pile__stack:disabled { cursor: default; }
 }
 .drawer__head { display: flex; align-items: center; justify-content: space-between; }
 .drawer__head .section-title { margin: 0; }
+
+/* The room code, for inviting people mid-game. */
+.room-code-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.room-code-row__code { color: var(--fg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.12em; }
 @keyframes slide-in {
   from { transform: translateX(100%); }
 }
@@ -1059,6 +1071,7 @@ button.card--back { cursor: pointer; font: inherit; }
   backdrop-filter: blur(6px);
 }
 .overlay__box { max-width: 360px; text-align: center; }
+.overlay__actions { justify-content: center; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

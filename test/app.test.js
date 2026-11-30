@@ -8,6 +8,24 @@ const { Events, Phase, KickReason } = require('../src/constants');
 const { GameType } = require('../src/game/GameSettings');
 const { seededRng } = require('./helpers/seededRng');
 
+/** Opens a room through the HTTP API and returns its code. */
+async function openRoom(url, body = { game: 'old-maid' }) {
+  const res = await fetch(`${url}/api/rooms`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  assert.equal(res.status, 201);
+  return (await res.json()).code;
+}
+
+/** Has every guest mark themselves ready, and waits until the host may start. */
+async function readyUp(host, guests) {
+  const startable = next(host, Events.STATE, (s) => s.canStart);
+  guests.forEach((guest) => guest.emit(Events.SET_READY, true));
+  await startable;
+}
+
 /** Resolves with the next `event` payload matching `predicate`. */
 function next(socket, event, predicate = () => true) {
   return new Promise((resolve) => {
@@ -24,13 +42,13 @@ function next(socket, event, predicate = () => true) {
 describe('app (Socket.IO integration)', () => {
   let server;
   let io;
-  let room;
+  let rooms;
   let url;
   const sockets = [];
 
-  /** Connects a client and waits for its first state. */
-  const join = async () => {
-    const socket = connect(url, { forceNew: true, transports: ['websocket'] });
+  /** Connects a client to a room and waits for its first state. */
+  const join = async (code, name) => {
+    const socket = connect(url, { forceNew: true, transports: ['websocket'], auth: { room: code, name } });
     sockets.push(socket);
     socket.state = await next(socket, Events.STATE);
     socket.on(Events.STATE, (state) => { socket.state = state; });
@@ -38,30 +56,91 @@ describe('app (Socket.IO integration)', () => {
   };
 
   before(async () => {
-    ({ server, io, room } = createApp({ rng: seededRng(9), hostKickVotes: 2, oneVotePerIp: false }));
+    ({ server, io, rooms } = createApp({
+      rng: seededRng(9), hostKickVotes: 2, oneVotePerIp: false, createRoomLimit: { capacity: 100, perSecond: 1 },
+    }));
     await new Promise((resolve) => server.listen(0, resolve));
     url = `http://localhost:${server.address().port}`;
   });
 
   after(async () => {
     sockets.forEach((s) => s.disconnect());
-    room.dispose();
+    rooms.dispose();
     await new Promise((resolve) => io.close(resolve));
   });
 
-  it('serves the client page', async () => {
-    const res = await fetch(url);
-    assert.equal(res.status, 200);
-    assert.match(await res.text(), /<title>Cards<\/title>/);
+  it('serves the home page and the room page', async () => {
+    const home = await fetch(url);
+    assert.equal(home.status, 200);
+    assert.match(await home.text(), /<title>Cards<\/title>/);
+    const room = await fetch(`${url}/room/ABC234`);
+    assert.equal(room.status, 200);
+    assert.match(await room.text(), /id="lobby-code"/);
   });
 
-  it('runs the lobby, kicks, votes and a game end to end', async () => {
-    const host = await join();
+  it('tidies room links: upper-cases codes and sends bad ones home', async () => {
+    const lower = await fetch(`${url}/room/abc234`, { redirect: 'manual' });
+    assert.equal(lower.status, 302);
+    assert.equal(lower.headers.get('location'), '/room/ABC234');
+    const bad = await fetch(`${url}/room/not-a-code`, { redirect: 'manual' });
+    assert.equal(bad.status, 302);
+    assert.equal(bad.headers.get('location'), '/');
+  });
+
+  it('opens rooms for the chosen game and looks them up by code', async () => {
+    const code = await openRoom(url, { game: GameType.MAFIA });
+    const res = await fetch(`${url}/api/rooms/${code.toLowerCase()}`);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), {
+      code, game: { type: 'mafia', title: 'Mafia' }, players: 0, maxPlayers: 20, phase: Phase.LOBBY, host: null,
+    });
+    const missing = await fetch(`${url}/api/rooms/ZZZZZZ`);
+    assert.equal(missing.status, 404);
+    assert.equal((await missing.json()).error, 'no-room');
+  });
+
+  it('rejects bad room requests with JSON errors', async () => {
+    const post = (body, headers = { 'Content-Type': 'application/json' }) => fetch(`${url}/api/rooms`, { method: 'POST', headers, body });
+    const unknown = await post(JSON.stringify({ game: 'chess' }));
+    assert.equal(unknown.status, 400);
+    assert.equal((await unknown.json()).error, 'unknown-game');
+    const malformed = await post('{"game":');
+    assert.equal(malformed.status, 400);
+    assert.equal((await malformed.json()).error, 'bad-request');
+    const huge = await post(JSON.stringify({ game: 'x'.repeat(5000) }));
+    assert.equal(huge.status, 413);
+    const nowhere = await fetch(`${url}/api/nothing-here`);
+    assert.equal(nowhere.status, 404);
+  });
+
+  it('turns away clients with a code no room has', async () => {
+    const socket = connect(url, { forceNew: true, transports: ['websocket'], reconnection: false, auth: { room: 'ZZZZZZ' } });
+    sockets.push(socket);
+    assert.deepEqual(await next(socket, Events.KICKED), { reason: KickReason.NO_ROOM });
+  });
+
+  it('keeps rooms apart', async () => {
+    const [codeA, codeB] = [await openRoom(url), await openRoom(url)];
+    const a = await join(codeA, 'Ana');
+    const b = await join(codeB, 'Ana');
+    assert.equal(a.state.room.code, codeA);
+    assert.equal(b.state.room.code, codeB);
+    assert.equal(b.state.you.name, 'Ana'); // names only need to be unique within a room
+    assert.equal(b.state.members.length, 1);
+    a.disconnect();
+    b.disconnect();
+  });
+
+  it('runs the lobby, ready-ups, kicks, votes and a game end to end', async () => {
+    const code = await openRoom(url);
+    const host = await join(code, 'Hana');
     assert.equal(host.state.you.isHost, true);
-    const guest1 = await join();
-    const guest2 = await join();
+    assert.equal(host.state.you.name, 'Hana');
+    const guest1 = await join(code);
+    const guest2 = await join(code);
     assert.equal(guest1.state.you.isHost, false);
-    assert.equal(guest1.state.host, host.state.you.name);
+    assert.equal(guest1.state.host, 'Hana');
+    assert.equal((await (await fetch(`${url}/api/rooms/${code}`)).json()).players, 3);
 
     // Guests can't use host controls.
     guest1.emit(Events.START_GAME);
@@ -72,10 +151,15 @@ describe('app (Socket.IO integration)', () => {
     await next(guest2, Events.STATE, (s) => s.settings.cardsPerPlayer === 6);
 
     // Host kicks a guest, who is told why.
-    const guest3 = await join();
+    const guest3 = await join(code);
     const kickedNotice = next(guest3, Events.KICKED);
     host.emit(Events.KICK_PLAYER, guest3.state.you.id);
     assert.deepEqual(await kickedNotice, { reason: KickReason.HOST });
+
+    // The host can't start until every guest is ready.
+    host.emit(Events.START_GAME);
+    assert.equal((await next(host, Events.ERROR)).code, 'not-ready');
+    await readyUp(host, [guest1, guest2]);
 
     // Start: everyone is dealt in and someone has the turn.
     host.emit(Events.START_GAME);
@@ -101,11 +185,11 @@ describe('app (Socket.IO integration)', () => {
     const after = await newHostState;
     assert.equal(after.phase, Phase.PLAYING);
     assert.equal(after.game.seats.length, 2);
-    assert.equal(room.members.size, 2);
+    assert.equal(rooms.get(code).members.size, 2);
   });
 
   it('rejects malformed input without crashing', async () => {
-    const socket = await join();
+    const socket = await join(await openRoom(url));
     socket.emit(Events.UPDATE_SETTINGS, null);
     assert.ok((await next(socket, Events.ERROR)).message);
     socket.emit(Events.DRAW_FROM_PLAYER, { evil: true });
@@ -116,11 +200,12 @@ describe('app (Socket.IO integration)', () => {
 describe('app (Pusoy Dos)', () => {
   let server;
   let io;
+  let rooms;
   let room;
   let url;
   const sockets = [];
   const join = async () => {
-    const socket = connect(url, { forceNew: true, transports: ['websocket'] });
+    const socket = connect(url, { forceNew: true, transports: ['websocket'], auth: { room: room.code } });
     sockets.push(socket);
     socket.state = await next(socket, Events.STATE);
     socket.on(Events.STATE, (state) => { socket.state = state; });
@@ -128,14 +213,15 @@ describe('app (Pusoy Dos)', () => {
   };
 
   before(async () => {
-    ({ server, io, room } = createApp({ rng: seededRng(4) }));
+    ({ server, io, rooms } = createApp({ rng: seededRng(4) }));
     await new Promise((resolve) => server.listen(0, resolve));
     url = `http://localhost:${server.address().port}`;
+    room = rooms.get(await openRoom(url));
   });
 
   after(async () => {
     sockets.forEach((s) => s.disconnect());
-    room.dispose();
+    rooms.dispose();
     await new Promise((resolve) => io.close(resolve));
   });
 
@@ -145,6 +231,7 @@ describe('app (Pusoy Dos)', () => {
     const hostSocket = host;
     hostSocket.emit(Events.UPDATE_SETTINGS, { game: 'pusoy-dos' });
     await next(hostSocket, Events.STATE, (s) => s.settings.game === 'pusoy-dos');
+    await readyUp(host, [guest]);
     hostSocket.emit(Events.START_GAME);
     await Promise.all([host, guest].map((s) => (s.state.game?.type === 'pusoy-dos' && s.state.phase === Phase.PLAYING
       ? null : next(s, Events.STATE, (st) => st.game?.type === 'pusoy-dos'))));
@@ -167,26 +254,28 @@ describe('app (Pusoy Dos)', () => {
 describe('app (Go Fish over Socket.IO)', () => {
   let server;
   let io;
+  let rooms;
   let room;
   let url;
   const sockets = [];
 
   before(async () => {
-    ({ server, io, room } = createApp({ rng: seededRng(5) }));
+    ({ server, io, rooms } = createApp({ rng: seededRng(5) }));
     await new Promise((resolve) => server.listen(0, resolve));
     url = `http://localhost:${server.address().port}`;
+    room = rooms.get(await openRoom(url));
   });
 
   after(async () => {
     sockets.forEach((s) => s.disconnect());
-    room.dispose();
+    rooms.dispose();
     await new Promise((resolve) => io.close(resolve));
   });
 
   it('lets the host pick Go Fish and players ask each other', async () => {
     const players = [];
     for (let i = 0; i < 2; i += 1) {
-      const socket = connect(url, { forceNew: true, transports: ['websocket'] });
+      const socket = connect(url, { forceNew: true, transports: ['websocket'], auth: { room: room.code } });
       sockets.push(socket);
       socket.on(Events.STATE, (state) => { socket.state = state; });
       await next(socket, Events.STATE);
@@ -196,6 +285,7 @@ describe('app (Go Fish over Socket.IO)', () => {
     host.emit(Events.UPDATE_SETTINGS, { game: 'go-fish' });
     await next(guest, Events.STATE, (s) => s.settings.game === 'go-fish');
 
+    await readyUp(host, [guest]);
     const started = players.map((s) => next(s, Events.STATE, (st) => st.phase === Phase.PLAYING));
     host.emit(Events.START_GAME);
     await Promise.all(started);
@@ -221,12 +311,13 @@ describe('app (Go Fish over Socket.IO)', () => {
 describe('app (Mafia over Socket.IO)', () => {
   let server;
   let io;
+  let rooms;
   let room;
   let url;
   const sockets = [];
 
   const join = async () => {
-    const socket = connect(url, { forceNew: true, transports: ['websocket'] });
+    const socket = connect(url, { forceNew: true, transports: ['websocket'], auth: { room: room.code } });
     sockets.push(socket);
     socket.state = await next(socket, Events.STATE);
     socket.on(Events.STATE, (state) => { socket.state = state; });
@@ -234,14 +325,15 @@ describe('app (Mafia over Socket.IO)', () => {
   };
 
   before(async () => {
-    ({ server, io, room } = createApp({ rng: seededRng(3) }));
+    ({ server, io, rooms } = createApp({ rng: seededRng(3) }));
     await new Promise((resolve) => server.listen(0, resolve));
     url = `http://localhost:${server.address().port}`;
+    room = rooms.get(await openRoom(url));
   });
 
   after(async () => {
     sockets.forEach((s) => s.disconnect());
-    room.dispose();
+    rooms.dispose();
     await new Promise((resolve) => io.close(resolve));
   });
 
@@ -251,6 +343,7 @@ describe('app (Mafia over Socket.IO)', () => {
     const [host] = players;
     host.emit(Events.UPDATE_SETTINGS, { game: GameType.MAFIA });
     await next(host, Events.STATE, (s) => s.settings.game === GameType.MAFIA);
+    await readyUp(host, players.slice(1));
     host.emit(Events.START_GAME);
     await Promise.all(players.map((p) => (p.state.phase === Phase.PLAYING
       ? null : next(p, Events.STATE, (s) => s.phase === Phase.PLAYING))));
@@ -284,24 +377,28 @@ describe('app (Mafia over Socket.IO)', () => {
 describe('app security', () => {
   let server;
   let io;
+  let rooms;
   let room;
   let url;
   const sockets = [];
   const connectWith = (options = {}) => {
-    const socket = connect(url, { forceNew: true, transports: ['websocket'], reconnection: false, ...options });
+    const socket = connect(url, {
+      forceNew: true, transports: ['websocket'], reconnection: false, auth: { room: room.code }, ...options,
+    });
     sockets.push(socket);
     return socket;
   };
 
   before(async () => {
-    ({ server, io, room } = createApp({ maxConnectionsPerIp: 2 }));
+    ({ server, io, rooms } = createApp({ maxConnectionsPerIp: 2, createRoomLimit: { capacity: 3, perSecond: 0.001 } }));
     await new Promise((resolve) => server.listen(0, resolve));
     url = `http://localhost:${server.address().port}`;
+    room = rooms.get(await openRoom(url));
   });
 
   after(async () => {
     sockets.forEach((s) => s.disconnect());
-    room.dispose();
+    rooms.dispose();
     await new Promise((resolve) => io.close(resolve));
   });
 
@@ -334,6 +431,23 @@ describe('app security', () => {
     const third = connectWith();
     assert.deepEqual(await next(third, Events.KICKED), { reason: KickReason.TOO_MANY_CONNECTIONS });
     assert.equal(room.members.size, 2);
+  });
+
+  it('refuses to open rooms for another website', async () => {
+    const res = await fetch(`${url}/api/rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+      body: JSON.stringify({ game: 'old-maid' }),
+    });
+    assert.equal(res.status, 403);
+  });
+
+  it('limits how many rooms one address can open', async () => {
+    await openRoom(url); // the room opened in before() used the first of 3
+    await openRoom(url);
+    const res = await fetch(`${url}/api/rooms`, { method: 'POST' });
+    assert.equal(res.status, 429);
+    assert.equal((await res.json()).error, 'rate-limited');
   });
 
   it('rate-limits a client that floods messages', async () => {
