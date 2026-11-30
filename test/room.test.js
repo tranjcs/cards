@@ -24,6 +24,7 @@ describe('Room', () => {
     return room;
   };
   const joinAll = (...ids) => ids.forEach((id) => room.join(id));
+  const readyUp = (...ids) => ids.forEach((id) => room.setReady(id, true));
   const publicIdOf = (id) => room.members.get(id).publicId;
 
   beforeEach(() => {
@@ -51,8 +52,19 @@ describe('Room', () => {
       room.join('a');
       room.join('b', 'Player 7');
       room.join('c', 'Player 7'); // taken
-      room.join('d', '<script>'); // not a server-issued name
+      room.join('d', '');
       assert.deepEqual(room.stateFor('a').members.map((m) => m.name), ['Player 1', 'Player 7', 'Player 8', 'Player 9']);
+    });
+
+    it('lets players pick a name, numbering duplicates', () => {
+      room.join('a', 'Alex');
+      room.join('b', 'alex'); // names are unique regardless of case
+      room.join('c', '  Sam\u202E <b>Lee</b>  '); // markup and bidi overrides are dropped
+      room.join('d', 'A very long name indeed');
+      assert.deepEqual(room.stateFor('a').members.map((m) => m.name), ['Alex', 'alex 2', 'Sam bLeeb', 'A very long name']);
+      room.leave('b');
+      room.join('b2', 'alex 2'); // a reconnecting tab gets its numbered name back
+      assert.equal(room.members.get('b2').name, 'alex 2');
     });
 
     it('ignores a second join from the same connection', () => {
@@ -79,7 +91,10 @@ describe('Room', () => {
   });
 
   describe('host controls', () => {
-    beforeEach(() => joinAll('a', 'b', 'c'));
+    beforeEach(() => {
+      joinAll('a', 'b', 'c');
+      readyUp('b', 'c');
+    });
 
     it('lets only the host change settings', () => {
       room.updateSettings('a', { cardsPerPlayer: 5 });
@@ -138,8 +153,115 @@ describe('Room', () => {
       room.endGame('a');
       assert.equal(room.phase, Phase.LOBBY);
       assert.throws(() => room.endGame('a'), { code: 'no-game' });
+      readyUp('b', 'c');
       room.startGame('a');
       assert.equal(room.phase, Phase.PLAYING);
+    });
+  });
+
+  describe('readiness', () => {
+    beforeEach(() => joinAll('a', 'b', 'c'));
+
+    it('counts the host as ready and guests as not ready until they say so', () => {
+      const state = room.stateFor('b');
+      assert.deepEqual(state.members.map((m) => m.ready), [true, false, false]);
+      assert.deepEqual(state.ready, { count: 1, needed: 3 });
+      assert.equal(state.you.ready, false);
+      room.setReady('b', true);
+      assert.equal(room.stateFor('b').you.ready, true);
+      assert.deepEqual(room.stateFor('a').ready, { count: 2, needed: 3 });
+    });
+
+    it('only starts once everyone is ready', () => {
+      room.setReady('b', true);
+      assert.equal(room.stateFor('a').canStart, false);
+      assert.throws(() => room.startGame('a'), { code: 'not-ready', message: 'Waiting for Player 3 to get ready.' });
+      room.setReady('c', true);
+      assert.equal(room.stateFor('a').canStart, true);
+      room.startGame('a');
+      assert.equal(room.phase, Phase.PLAYING);
+    });
+
+    it('lets a guest take back their ready', () => {
+      readyUp('b', 'c');
+      room.setReady('c', false);
+      assert.throws(() => room.startGame('a'), { code: 'not-ready' });
+    });
+
+    it('validates ready changes', () => {
+      assert.throws(() => room.setReady('b', 'yes'), { code: 'invalid-ready' });
+      assert.throws(() => room.setReady('a', true), { code: 'host-ready' });
+      assert.throws(() => room.setReady('nobody', true), { code: 'not-in-room' });
+      readyUp('b', 'c');
+      room.startGame('a');
+      assert.throws(() => room.setReady('b', false), { code: 'game-running' });
+    });
+
+    it('does not announce a change that changes nothing', () => {
+      room.setReady('b', true);
+      const before = changes;
+      room.setReady('b', true);
+      assert.equal(changes, before);
+    });
+
+    it('clears ready marks when a game starts, so a rematch needs new ones', () => {
+      readyUp('b', 'c');
+      room.startGame('a');
+      while (!room.game.isOver) mock.timers.tick(room.turnTimeoutMs);
+      assert.equal(room.phase, Phase.FINISHED);
+      assert.deepEqual(room.stateFor('a').ready, { count: 1, needed: 3 });
+      readyUp('b', 'c'); // allowed between games
+      assert.equal(room.stateFor('a').canStart, true);
+    });
+
+    it('forgets the ready mark of someone who leaves, and of a guest who becomes host', () => {
+      readyUp('b', 'c');
+      room.leave('a');
+      assert.equal(room.hostId, 'b');
+      assert.equal(room.ready.has('b'), false);
+      room.join('d');
+      assert.deepEqual(room.stateFor('b').ready, { count: 2, needed: 3 });
+    });
+
+    it('only waits for the people who would be dealt in', () => {
+      create();
+      const ids = Array.from({ length: 11 }, (_, i) => `p${i}`);
+      joinAll(...ids);
+      readyUp(...ids.slice(1, 10)); // p10 is the 11th: over the 10-player limit
+      assert.deepEqual(room.stateFor('p0').ready, { count: 10, needed: 10 });
+      room.startGame('p0');
+      assert.equal(room.game.playerIds.includes('p10'), false);
+    });
+  });
+
+  describe('room info', () => {
+    it('describes itself for people about to join', () => {
+      create({ code: 'ABC234' });
+      joinAll('a', 'b');
+      assert.deepEqual(room.summary(), {
+        code: 'ABC234',
+        game: { id: 'old-maid', name: 'Old Maid' },
+        players: 2,
+        maxPlayers: 10,
+        phase: Phase.LOBBY,
+        host: 'Player 1',
+      });
+      assert.deepEqual(room.stateFor('b').room, { code: 'ABC234', game: { id: 'old-maid', name: 'Old Maid' } });
+    });
+
+    it('rejects an unknown game', () => {
+      assert.throws(() => create({ gameId: 'chess' }), RangeError);
+    });
+
+    it('remembers since when it has been empty', () => {
+      assert.equal(room.isEmpty, true);
+      assert.equal(room.emptySince, 0);
+      mock.timers.tick(1000);
+      room.join('a');
+      assert.equal(room.emptySince, null);
+      mock.timers.tick(1000);
+      room.leave('a');
+      assert.equal(room.emptySince, 2000);
     });
   });
 
@@ -238,6 +360,7 @@ describe('Room', () => {
     it('keeps the game going after the host is voted out mid-game', () => {
       create({ hostKickVotes: 1 });
       joinAll('h', 'g1', 'g2');
+      readyUp('g1', 'g2');
       room.startGame('h');
       room.voteKickHost('g1');
       assert.equal(room.phase, Phase.PLAYING);
@@ -248,6 +371,7 @@ describe('Room', () => {
   describe('playing', () => {
     beforeEach(() => {
       joinAll('a', 'b', 'c');
+      readyUp('b', 'c');
       room.startGame('a');
     });
 
@@ -284,6 +408,7 @@ describe('Room', () => {
       while (!room.game.isOver) mock.timers.tick(room.turnTimeoutMs);
       assert.equal(room.phase, Phase.FINISHED);
       assert.ok(room.stateFor('a').game.result.loser);
+      readyUp('b', 'c');
       assert.equal(room.stateFor('a').canStart, true);
       room.startGame('a');
       assert.equal(room.phase, Phase.PLAYING);

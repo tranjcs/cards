@@ -3,8 +3,8 @@
 const { Player } = require('./Player');
 const { NameAllocator } = require('./NameAllocator');
 const { KickVote } = require('./KickVote');
-const { OldMaidGame } = require('../game/OldMaidGame');
 const { GameSettings } = require('../game/GameSettings');
+const { DEFAULT_GAME_ID, findGame } = require('../game/catalog');
 const { ActionError } = require('../errors');
 const { Phase, KickReason } = require('../constants');
 
@@ -15,15 +15,18 @@ const DEFAULT_KICK_BAN_MS = 5 * 60 * 1000;
 const ACTIVITY_LIMIT = 5;
 
 /**
- * The single room everyone on the site joins.
+ * One room, joined with its code, playing one kind of game.
  *
  * The first person in is the host; everyone else is a guest. When the host leaves,
  * the longest-connected guest becomes host. The host picks the settings, starts the
  * game and can kick anyone. Guests can vote to kick the host; it takes at least
  * `hostKickVotes` votes, counted once per IP address so one person with several tabs
  * can't outvote everyone. A kicked player's address can't rejoin for `kickBanMs`.
- * Everyone in the room when a game starts is dealt in (up to the game's maximum);
- * later arrivals watch until the next game.
+ *
+ * Guests mark themselves ready (the host always is), and the game can only start once
+ * everyone who'd be dealt in is ready. Starting a game clears everyone's ready mark, so
+ * the next game needs a fresh round of ready-ups. Everyone in the room when a game
+ * starts is dealt in (up to the game's maximum); later arrivals watch until the next game.
  *
  * Independent of Socket.IO so it can be unit tested: `onChange` is called after every
  * change so the caller can push fresh state, and `onKick` to disconnect someone.
@@ -32,6 +35,8 @@ class Room {
   /**
    * @param {object} options
    * @param {() => void} options.onChange
+   * @param {string|null} [options.code] - the room code players join with
+   * @param {string} [options.gameId] - which game this room plays (see game/catalog)
    * @param {(id: string, reason: string) => void} [options.onKick]
    * @param {number} [options.hostKickVotes] - votes needed to kick the host
    * @param {number} [options.turnTimeoutMs] - a player who takes longer gets a random move
@@ -42,6 +47,8 @@ class Room {
    */
   constructor({
     onChange,
+    code = null,
+    gameId = DEFAULT_GAME_ID,
     onKick = () => {},
     hostKickVotes = DEFAULT_HOST_KICK_VOTES,
     turnTimeoutMs = DEFAULT_TURN_TIMEOUT_MS,
@@ -50,6 +57,10 @@ class Room {
     oneVotePerAddress = true,
     rng,
   }) {
+    const gameType = findGame(gameId);
+    if (!gameType) throw new RangeError(`Unknown game: ${gameId}`);
+    this.code = code;
+    this.gameType = gameType;
     this.onChange = onChange;
     this.onKick = onKick;
     this.turnTimeoutMs = turnTimeoutMs;
@@ -64,8 +75,12 @@ class Room {
     /** @type {string|null} */
     this.hostId = null;
     this.settings = new GameSettings();
-    /** @type {OldMaidGame|null} */
+    /** @type {import('../game/CardGame').CardGame|null} */
     this.game = null;
+    /** @type {Set<string>} guests who are ready for the next game (the host always is) */
+    this.ready = new Set();
+    /** @type {number|null} Date.now() since when nobody has been in the room */
+    this.emptySince = Date.now();
     this.hostKickVote = new KickVote(hostKickVotes);
     this.names = new NameAllocator();
     this.publicIdCounter = 0;
@@ -89,11 +104,25 @@ class Room {
     return [...this.members.keys()];
   }
 
+  get isEmpty() {
+    return this.members.size === 0;
+  }
+
+  /** @returns {string[]} who would be dealt in if a game started now: the earliest arrivals */
+  get nextPlayerIds() {
+    return this.memberIds.slice(0, this.gameType.Game.MAX_PLAYERS);
+  }
+
+  /** @param {string} id */
+  isReady(id) {
+    return id === this.hostId || this.ready.has(id);
+  }
+
   // ---- joining and leaving -------------------------------------------------
 
   /**
    * @param {string} id - connection id
-   * @param {unknown} [requestedName] - untrusted; the name the client had before reconnecting
+   * @param {unknown} [requestedName] - untrusted; the name the player picked, or had before reconnecting
    * @param {string} [address] - the client's IP address
    * @returns {Player}
    * @throws {ActionError} 'banned' or 'room-full'
@@ -109,6 +138,7 @@ class Room {
     this.publicIdCounter += 1;
     const player = new Player({ id, publicId: `p${this.publicIdCounter}`, name, address });
     this.members.set(id, player);
+    this.emptySince = null;
     if (this.hostId === null) {
       this.hostId = id;
       this.announce(`${name} joined and is the host.`);
@@ -143,13 +173,20 @@ class Room {
     this.changed();
   }
 
-  /** @param {string} id - must be the host */
+  /** @param {string} id - must be the host; everyone who'd be dealt in must be ready */
   startGame(id) {
     this.assertHost(id);
     if (this.phase === Phase.PLAYING) throw new ActionError('game-running', 'A game is already running.');
-    const playerIds = this.memberIds.slice(0, OldMaidGame.MAX_PLAYERS);
+    const playerIds = this.nextPlayerIds;
+    const notReady = playerIds.filter((playerId) => !this.isReady(playerId));
+    if (notReady.length > 0) {
+      const names = notReady.map((playerId) => this.nameOf(playerId)).join(', ');
+      throw new ActionError('not-ready', `Waiting for ${names} to get ready.`);
+    }
+    const { Game } = this.gameType;
+    this.game = new Game({ playerIds, settings: this.settings, rng: this.rng });
     this.departedNames.clear();
-    this.game = new OldMaidGame({ playerIds, settings: this.settings, rng: this.rng });
+    this.ready.clear();
     this.announce(`${this.nameOf(id)} started a game.`);
     this.changed();
   }
@@ -184,6 +221,22 @@ class Room {
   }
 
   // ---- guest actions -------------------------------------------------------
+
+  /**
+   * Marks the caller ready (or not) for the next game.
+   * @param {string} id - must be a guest
+   * @param {unknown} ready - untrusted
+   */
+  setReady(id, ready) {
+    this.assertMember(id);
+    if (typeof ready !== 'boolean') throw new ActionError('invalid-ready', 'Ready must be true or false.');
+    if (id === this.hostId) throw new ActionError('host-ready', 'The host is always ready.');
+    if (this.phase === Phase.PLAYING) throw new ActionError('game-running', 'Wait for this game to finish.');
+    if (ready === this.ready.has(id)) return;
+    if (ready) this.ready.add(id);
+    else this.ready.delete(id);
+    this.changed();
+  }
 
   /**
    * Casts or withdraws the caller's vote to kick the host.
@@ -239,26 +292,32 @@ class Room {
     if (!me) return null;
     const isHost = id === this.hostId;
     const phase = this.phase;
-    const playerCount = Math.min(this.members.size, OldMaidGame.MAX_PLAYERS);
+    const { Game } = this.gameType;
+    const nextPlayers = this.nextPlayerIds;
+    const readyCount = nextPlayers.filter((playerId) => this.isReady(playerId)).length;
     const seated = new Set(this.game ? this.game.playerIds : []);
 
     return {
       phase,
-      you: { id: me.publicId, name: me.name, isHost },
+      room: { code: this.code, game: { id: this.gameType.id, name: this.gameType.name } },
+      you: { id: me.publicId, name: me.name, isHost, ready: this.isReady(id) },
       host: this.hostId ? this.nameOf(this.hostId) : null,
       members: [...this.members.values()].map((p) => ({
         id: p.publicId,
         name: p.name,
         isHost: p.id === this.hostId,
         isYou: p.id === id,
+        ready: this.isReady(p.id),
         inGame: seated.has(p.id),
       })),
       settings: {
         ...this.settings.toJSON(),
-        maxCardsPerPlayer: OldMaidGame.maxCardsPerPlayer(playerCount),
+        maxCardsPerPlayer: Game.maxCardsPerPlayer(nextPlayers.length),
       },
-      limits: { minPlayers: OldMaidGame.MIN_PLAYERS, maxPlayers: OldMaidGame.MAX_PLAYERS },
-      canStart: isHost && phase !== Phase.PLAYING && this.members.size >= OldMaidGame.MIN_PLAYERS,
+      limits: { minPlayers: Game.MIN_PLAYERS, maxPlayers: Game.MAX_PLAYERS },
+      ready: { count: readyCount, needed: nextPlayers.length },
+      canStart: isHost && phase !== Phase.PLAYING && this.members.size >= Game.MIN_PLAYERS
+        && readyCount === nextPlayers.length,
       hostVote: {
         votes: this.hostKickVote.count,
         needed: this.hostKickVote.needed,
@@ -274,7 +333,19 @@ class Room {
     };
   }
 
-  /** Stops pending timers. Call on shutdown. */
+  /** What anyone with the code may see before joining. */
+  summary() {
+    return {
+      code: this.code,
+      game: { id: this.gameType.id, name: this.gameType.name },
+      players: this.members.size,
+      maxPlayers: this.gameType.Game.MAX_PLAYERS,
+      phase: this.phase,
+      host: this.hostId ? this.nameOf(this.hostId) : null,
+    };
+  }
+
+  /** Stops pending timers. Call on shutdown or when the room closes. */
   dispose() {
     this.stopTurnTimer();
   }
@@ -285,6 +356,7 @@ class Room {
   remove(player) {
     const { id } = player;
     this.members.delete(id);
+    this.ready.delete(id);
     this.hostKickVote.withdraw(id);
     if (this.game?.isSeated(id)) {
       this.departedNames.set(id, player.name);
@@ -292,10 +364,14 @@ class Room {
     }
     if (id === this.hostId) {
       this.hostId = this.memberIds[0] ?? null;
+      this.ready.delete(this.hostId);
       this.hostKickVote.reset();
       if (this.hostId) this.announce(`${this.nameOf(this.hostId)} is now the host.`);
     }
-    if (this.members.size === 0) this.game = null;
+    if (this.members.size === 0) {
+      this.game = null;
+      this.emptySince = Date.now();
+    }
   }
 
   /** @private */
@@ -354,9 +430,10 @@ class Room {
     return this.bans.has(address);
   }
 
-  /** @private */
+  /** @private Case-insensitive, so "alex" and "Alex" can't both be in the room. */
   isNameTaken(name) {
-    return [...this.members.values()].some((p) => p.name === name);
+    const wanted = name.toLowerCase();
+    return [...this.members.values()].some((p) => p.name.toLowerCase() === wanted);
   }
 
   /** @private */

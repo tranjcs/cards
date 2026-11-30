@@ -12,7 +12,8 @@ npm install
 npm start
 ```
 
-Open http://localhost:3000 in two or more browser tabs. Use `npm run dev` to restart on file changes.
+Open http://localhost:3000, create a room, and open its invite link in a second browser tab.
+Use `npm run dev` to restart on file changes.
 
 ### Configuration
 
@@ -22,7 +23,9 @@ Open http://localhost:3000 in two or more browser tabs. Use `npm run dev` to res
 | `TURN_TIMEOUT_MS` | `30000`   | Time per turn; when it runs out a random card is drawn for you |
 | `HOST_KICK_VOTES` | `5`       | Minimum guest votes needed to kick the host                  |
 | `IDLE_TIMEOUT_MS` | `1200000` | Disconnect a client with no activity for this long (20 min)  |
-| `MAX_ROOM_SIZE`   | `50`      | Most people in the room at once                              |
+| `MAX_ROOM_SIZE`   | `50`      | Most people in one room at once (players beyond the game's 10 seats watch) |
+| `MAX_ROOMS`       | `500`     | Most rooms open at once                                      |
+| `EMPTY_ROOM_TTL_MS` | `300000` | How long an empty room stays open (5 min), so a reload doesn't lose it |
 | `MAX_CONNECTIONS_PER_IP` | `6` | Most simultaneous connections (tabs) from one IP address; `0` = unlimited |
 | `KICK_BAN_MS`     | `300000`  | How long a kicked player's IP can't rejoin (5 min); `0` = no ban |
 | `ONE_VOTE_PER_IP` | `true`    | Count host-kick votes once per IP. Set `false` to test votes from several local tabs |
@@ -30,14 +33,28 @@ Open http://localhost:3000 in two or more browser tabs. Use `npm run dev` to res
 
 ## How it works
 
-### Phase 1: joining
+### Pages
 
-Everyone who opens the site joins the same room and gets a name like **Player 3** (kept per
-browser tab, so a reconnecting tab gets its name back).
+- **Home** (`/`): pick a game and **create a room**, or **join** one with a room code (a pasted
+  invite link works too). The name you enter is remembered in this browser.
+- **Room** (`/room/ABC234`): the lobby, with the room code, copy-code and copy-invite-link buttons
+  (and the system share sheet where the browser has one), the players, the host's settings and
+  everyone's ready status. Once the game starts, the same page shows the card table.
+  Someone who opens an invite link without having picked a name is asked for one first.
+
+### Phase 1: the lobby
+
+Each room has a random 6-character code (letters and digits, without look-alikes such as `0`/`O`
+and `1`/`I`). Rooms are private: only people with the code can join. A room closes once it has been
+empty for 5 minutes (`EMPTY_ROOM_TTL_MS`).
+
+Players pick their own names; a name someone in the room already has is numbered ("Alex 2"), and
+no name means **Player N**. A reloading or reconnecting tab gets its name back.
 
 - The **first** person in is the **host**; everyone else is a **guest**.
+- **Guests** tap **Ready** when they're set (and can take it back). The host is always ready.
 - The **host** decides:
-  - when to start the game (at least 2 players),
+  - when to start the game: at least 2 players, and everyone who'd be dealt in must be ready,
   - how many cards each player is dealt (or "all cards", the classic deal),
   - and can **kick** any player, before or during a game.
 - **Guests** can vote to kick the host. It takes at least **5 votes** (`HOST_KICK_VOTES`);
@@ -47,7 +64,8 @@ browser tab, so a reconnecting tab gets its name back).
 ### Phase 2: dealing and playing
 
 Everyone in the room when the host presses **Start** is dealt in (up to 10 players); anyone
-joining later watches until the next game.
+joining later watches until the next game. Starting a game clears everyone's ready mark, so a
+rematch needs a fresh round of ready-ups.
 
 Old Maid rules as implemented:
 
@@ -65,6 +83,16 @@ If a player leaves mid-game, their cards go to the next player clockwise. The se
 authoritative: it validates every action, and each client only ever receives its own hand
 (other players' cards are sent as counts).
 
+### HTTP API
+
+| Request                 | Response                                                         |
+| ----------------------- | ---------------------------------------------------------------- |
+| `POST /api/rooms` `{ "game": "old-maid" }` | `201` with the room's summary (`code`, `game`, `players`, `maxPlayers`, `phase`, `host`). The creator joins next, from the room page, and becomes host. |
+| `GET /api/rooms/:code`  | `200` with the room's summary, or `404` if no open room has that code |
+
+Errors are JSON: `{ "error": "<code>", "message": "<readable>" }`. Clients then connect to
+Socket.IO with `auth: { room: "<code>", name: "<name>" }`.
+
 ## Security
 
 The server is authoritative and treats everything from clients as untrusted:
@@ -75,13 +103,17 @@ The server is authoritative and treats everything from clients as untrusted:
 - **Input validation.** Every action checks the sender's role and turn and validates its payload;
   bad input gets an error message, never a crash. Messages over 4 KB are refused.
 - **Cross-site connections are refused.** WebSockets aren't covered by CORS, so the server checks
-  the `Origin` header itself; another website can't make its visitors join (or vote in) the room.
-- **Abuse limits.** Room size, connections per IP and messages per client (bursts of 20, then 5 a
-  second) are capped. Host-kick votes count once per IP, so one person with many tabs can't vote
+  the `Origin` header itself; another website can't make its visitors join (or vote in) a room, or
+  open rooms through the API.
+- **Room codes can't be guessed.** They're drawn with `crypto` from about a billion possibilities.
+- **Abuse limits.** Room size, open rooms, rooms opened per IP (bursts of 5, then one every 12
+  seconds), connections per IP and messages per client (bursts of 20, then 5 a second) are capped. Host-kick votes count once per IP, so one person with many tabs can't vote
   the host out alone. A kicked player's IP is refused for 5 minutes (unless they share the host's IP).
 - **Headers.** A strict Content-Security-Policy (no inline or third-party scripts, no framing),
   HSTS, `nosniff`, `Referrer-Policy: no-referrer` and friends.
-- **Rendering.** The client only ever sets text with `textContent`; names are server-generated.
+- **Rendering.** The client only ever sets text with `textContent`. Player names are cleaned on the
+  server: letters, digits, spaces and `' . _ -` only (no markup, emoji, control or invisible
+  characters, or bidi overrides), at most 16 characters, unique per room regardless of case.
 
 Limits worth knowing: IP-based rules treat everyone behind one IP (a household, an office, a phone
 carrier's NAT) as one person, and someone with many IP addresses can still get around them. There
@@ -97,7 +129,7 @@ See [SECURITY.md](SECURITY.md) to report a vulnerability.
 | `prod`      | `codebrew-production`  | https://cards.codebrew.studio |
 
 The targets live in [`scripts/environments.sh`](scripts/environments.sh). The service runs with
-`--max-instances 1` because the room lives in memory, `--min-instances 0` so it costs nothing while
+`--max-instances 1` because rooms live in memory, `--min-instances 0` so it costs nothing while
 idle, and `TRUSTED_PROXY_HOPS=1` so per-IP limits see the real client address.
 
 Prerequisites: billing enabled on both projects, and the
@@ -168,13 +200,14 @@ with Workload Identity Federation, so no key is stored anywhere.
 ```
 src/
   index.js               Entry point: starts the server, handles graceful shutdown
-  app.js                 Express + Socket.IO wiring (maps client events to Room methods)
+  app.js                 Express + Socket.IO wiring (pages, rooms by code, client events -> Room methods)
+  api.js                 HTTP API: open a room, look one up by code
   config.js              Environment-based configuration
   constants.js           Shared enums: phases, kick reasons, event names
   errors.js              ActionError: a rejected player action with a safe message
   net/
     requests.js          Client IP (proxy-aware), same-origin check, security headers
-    RateLimiter.js       Per-client token bucket
+    RateLimiter.js       Token buckets, per client and per IP address
     ConnectionLimiter.js Connections per IP address
   random.js              Injectable randomness (crypto by default), Fisher-Yates shuffle
   cards/
@@ -185,12 +218,15 @@ src/
   game/
     CardGame.js          Base class: seats, random first player, clockwise turns, piles, log
     OldMaidGame.js       Old Maid rules (extends CardGame)
+    catalog.js           The games a room can be created for
     TurnOrder.js         Clockwise seating and whose turn it is
     GameSettings.js      Host-chosen options (immutable)
   room/
-    Room.js              Host/guests, settings, kicks, host vote, turn timer, per-player views
+    Room.js              Host/guests, ready-ups, settings, kicks, host vote, turn timer, per-player views
+    RoomRegistry.js      Open rooms by code; closes rooms left empty
+    roomCode.js          Generates and validates room codes
     Player.js            A connected player
-    NameAllocator.js     "Player N" names, reclaimable on reconnect
+    NameAllocator.js     Cleans chosen names, numbers duplicates, "Player N" defaults
     KickVote.js          Votes to kick the host
 scripts/
   environments.sh        dev/prod targets (project, domain, region)
@@ -198,10 +234,13 @@ scripts/
   map-domain.sh          Point the environment's domain at the service
   setup-github-deploy.sh One-time setup for the GitHub "Deploy" workflow
 public/
-  index.html             Game page
-  css/style.css          Styles (light/dark, phone layout)
+  index.html             Home page: pick a game, create or join a room
+  room.html              Room page: lobby and card table (served at /room/:code)
+  css/style.css          Styles (dark theme, phone layout)
+  js/common.js           Helpers shared by both pages
+  js/home.js             Home page client
+  js/room.js             Room page client
   js/cards.js            Renders playing cards
-  js/client.js           Browser client
 test/                    Unit tests for every class, plus a Socket.IO integration test
 ```
 
@@ -213,7 +252,9 @@ deterministically.
 
 New host options (cards drawn per turn, skips, showing or hiding hands, turning the piles
 on or off) belong in `GameSettings` and are read by the game. A different game extends
-`CardGame` and implements its actions plus `removePlayer`, `autoPlay` and `viewFor`.
+`CardGame` and implements its actions plus `removePlayer`, `autoPlay` and `viewFor`, then gets
+an entry in `src/game/catalog.js` and a tile on the home page (`public/index.html`), where
+"Go Fish" and "Crazy Eights" are placeholders marked *Coming soon*.
 
 ## Development
 
