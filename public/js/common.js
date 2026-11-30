@@ -46,7 +46,7 @@ window.Cards = (() => {
   }
 
   /** An icon from the page's SVG sprite (`<symbol id="i-NAME">`). */
-  function icon(name, className = 'icon') {
+  function icon(name, className = 'n-icon') {
     const svg = document.createElementNS(SVG_NS, 'svg');
     svg.setAttribute('class', className);
     svg.setAttribute('aria-hidden', 'true');

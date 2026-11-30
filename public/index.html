@@ -4,96 +4,96 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="Play card games with friends in your browser. Create a private room, share the code, and play.">
+  <meta name="description" content="Play card games with friends in your browser. Open a private room, share the code, and play.">
   <title>Cards</title>
-  <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/night.css">
 </head>
-<body class="page-home">
-  <svg class="sprite" aria-hidden="true" focusable="false">
+<body class="night">
+  <svg class="n-sprite" aria-hidden="true" focusable="false">
     <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M2.5 19.5c.8-3.3 3.4-5 6.5-5s5.7 1.7 6.5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M15.5 4.8a3.5 3.5 0 0 1 0 6.4M18 14.8c1.8.7 3 2.3 3.5 4.7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
-    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
     <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   </svg>
 
-  <header class="topbar">
-    <a class="brand" href="/"><span class="brand__mark" aria-hidden="true">♠♥</span> Cards</a>
+  <header class="n-topbar">
+    <a class="n-brand" href="/"><span class="n-brand__mark" aria-hidden="true">♠♥</span> Cards</a>
   </header>
 
-  <main class="home">
-    <section class="hero" aria-labelledby="hero-title">
-      <p class="eyebrow">Card games with friends</p>
-      <h1 id="hero-title" class="hero__title">Pick a game.<br><span class="gradient-text">Gather your table.</span></h1>
-      <p class="hero__lead">Open a private room, share the code, and play together in the browser. No accounts, no downloads.</p>
-      <label class="field hero__name">
-        <span class="field__label">Your name</span>
-        <input id="name" class="field__input" type="text" maxlength="16" autocomplete="nickname" spellcheck="false" placeholder="e.g. Alex">
+  <main class="n-home">
+    <section class="n-hero" aria-labelledby="hero-title">
+      <p class="n-eyebrow">Card games with friends</p>
+      <h1 id="hero-title" class="n-hero__title">Pick a game.<br><span class="n-gradient-text">Gather your table.</span></h1>
+      <p class="n-hero__lead">Open a private room, share the code, and play together in the browser. No accounts, no downloads.</p>
+      <label class="n-field n-hero__name">
+        <span class="n-field__label">Your name</span>
+        <input id="name" class="n-input" type="text" maxlength="16" autocomplete="nickname" spellcheck="false" placeholder="e.g. Alex">
       </label>
     </section>
 
-    <section class="panel join-card" aria-labelledby="join-title">
-      <h2 id="join-title" class="card-title">Have a room code?</h2>
-      <p class="hint">Enter the code a friend shared, or paste their invite link.</p>
-      <form id="join-form" class="join-form" novalidate>
-        <label class="visually-hidden" for="code">Room code</label>
-        <input id="code" class="field__input code-input" type="text" maxlength="80" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="6A8FMA" aria-describedby="join-error">
-        <button id="join" type="submit" class="button button--primary">Join <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-arrow"/></svg></button>
+    <section class="n-panel n-join-card" aria-labelledby="join-title">
+      <h2 id="join-title" class="n-card-title">Have a room code?</h2>
+      <p class="n-hint">Enter the code a friend shared, or paste their invite link.</p>
+      <form id="join-form" class="n-join-form" novalidate>
+        <label class="n-visually-hidden" for="code">Room code</label>
+        <input id="code" class="n-input n-code-input" type="text" maxlength="80" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="6A8FMA" aria-describedby="join-error">
+        <button id="join" type="submit" class="n-button n-button--primary">Join <svg class="n-icon" aria-hidden="true" focusable="false"><use href="#i-arrow"/></svg></button>
       </form>
-      <p id="join-error" class="form-error" role="alert"></p>
+      <p id="join-error" class="n-form-error" role="alert"></p>
     </section>
 
-    <section class="games" aria-labelledby="games-title">
-      <div class="section-head">
-        <h2 id="games-title" class="section-heading">Choose a game</h2>
-        <p class="hint">Rooms are private: only people with the code can join.</p>
+    <section class="n-games" aria-labelledby="games-title">
+      <div class="n-section-head">
+        <h2 id="games-title" class="n-section-heading">Choose a game</h2>
+        <p class="n-hint">Rooms are private: only people with the code can join. The host can switch games in the lobby.</p>
       </div>
-      <p id="create-error" class="form-error" role="alert"></p>
+      <p id="create-error" class="n-form-error" role="alert"></p>
 
-      <ul class="game-grid">
-        <li class="game-tile game-tile--old-maid">
-          <div class="game-tile__art" aria-hidden="true">
-            <div class="fan" data-fan="Q:hearts Q:spades Q:diamonds"></div>
-          </div>
-          <div class="game-tile__body">
-            <h3 class="game-tile__name">Old Maid</h3>
-            <p class="game-tile__desc">Pair up your cards and pass them around. Whoever is left holding the odd queen loses.</p>
-            <p class="game-tile__meta">
-              <span class="chip"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-users"/></svg> 2–10 players</span>
-              <span class="chip"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-clock"/></svg> 10 min</span>
-            </p>
-            <button type="button" class="button button--start game-tile__cta" data-create="old-maid">
-              <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg> Create room
+      <ul class="n-game-grid">
+        <li class="n-game-tile n-game-tile--old-maid">
+          <div class="n-game-tile__art" aria-hidden="true"><div class="n-fan" data-fan="Q:hearts Q:spades Q:diamonds"></div></div>
+          <div class="n-game-tile__body">
+            <h3 class="n-game-tile__name">Old Maid</h3>
+            <p class="n-game-tile__desc">Pair up your cards and pass them around. Whoever is left holding the odd queen loses.</p>
+            <p class="n-game-tile__meta"><span class="n-chip"><svg class="n-icon" aria-hidden="true" focusable="false"><use href="#i-users"/></svg> 2–10 players</span></p>
+            <button type="button" class="n-button n-button--start n-game-tile__cta" data-create="old-maid" aria-label="Create an Old Maid room">
+              <svg class="n-icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg> Create room
             </button>
           </div>
         </li>
 
-        <li class="game-tile game-tile--go-fish game-tile--soon">
-          <div class="game-tile__art" aria-hidden="true">
-            <span class="badge">Coming soon</span>
-            <div class="fan" data-fan="7:clubs 7:hearts"></div>
-          </div>
-          <div class="game-tile__body">
-            <h3 class="game-tile__name">Go Fish</h3>
-            <p class="game-tile__desc">Ask other players for ranks to collect sets of four. Most sets wins.</p>
-            <p class="game-tile__meta">
-              <span class="chip"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-users"/></svg> 2–6 players</span>
-            </p>
-            <button type="button" class="button game-tile__cta" disabled>Coming soon</button>
+        <li class="n-game-tile n-game-tile--pusoy-dos">
+          <div class="n-game-tile__art" aria-hidden="true"><div class="n-fan" data-fan="2:spades 2:hearts 2:diamonds"></div></div>
+          <div class="n-game-tile__body">
+            <h3 class="n-game-tile__name">Pusoy Dos</h3>
+            <p class="n-game-tile__desc">Beat the cards on the table with a higher play, from singles up to five-card hands. First to empty their hand wins.</p>
+            <p class="n-game-tile__meta"><span class="n-chip"><svg class="n-icon" aria-hidden="true" focusable="false"><use href="#i-users"/></svg> 2–4 players</span></p>
+            <button type="button" class="n-button n-button--start n-game-tile__cta" data-create="pusoy-dos" aria-label="Create a Pusoy Dos room">
+              <svg class="n-icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg> Create room
+            </button>
           </div>
         </li>
 
-        <li class="game-tile game-tile--crazy-eights game-tile--soon">
-          <div class="game-tile__art" aria-hidden="true">
-            <span class="badge">Coming soon</span>
-            <div class="fan" data-fan="8:spades 8:diamonds 8:clubs"></div>
+        <li class="n-game-tile n-game-tile--go-fish">
+          <div class="n-game-tile__art" aria-hidden="true"><div class="n-fan" data-fan="7:clubs 7:hearts 7:spades"></div></div>
+          <div class="n-game-tile__body">
+            <h3 class="n-game-tile__name">Go Fish</h3>
+            <p class="n-game-tile__desc">Ask other players for ranks to collect books of four. Most books wins.</p>
+            <p class="n-game-tile__meta"><span class="n-chip"><svg class="n-icon" aria-hidden="true" focusable="false"><use href="#i-users"/></svg> 2–10 players</span></p>
+            <button type="button" class="n-button n-button--start n-game-tile__cta" data-create="go-fish" aria-label="Create a Go Fish room">
+              <svg class="n-icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg> Create room
+            </button>
           </div>
-          <div class="game-tile__body">
-            <h3 class="game-tile__name">Crazy Eights</h3>
-            <p class="game-tile__desc">Match the suit or rank of the top card. Eights are wild. First to empty their hand wins.</p>
-            <p class="game-tile__meta">
-              <span class="chip"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-users"/></svg> 2–7 players</span>
-            </p>
-            <button type="button" class="button game-tile__cta" disabled>Coming soon</button>
+        </li>
+
+        <li class="n-game-tile n-game-tile--mafia">
+          <div class="n-game-tile__art" aria-hidden="true"><div class="n-fan" data-fan="A:spades Q:hearts K:spades"></div></div>
+          <div class="n-game-tile__body">
+            <h3 class="n-game-tile__name">Mafia</h3>
+            <p class="n-game-tile__desc">Secret roles dealt as cards. Talk it out in person or on a call; the app runs the night and counts the votes.</p>
+            <p class="n-game-tile__meta"><span class="n-chip"><svg class="n-icon" aria-hidden="true" focusable="false"><use href="#i-users"/></svg> 4–20 players</span></p>
+            <button type="button" class="n-button n-button--start n-game-tile__cta" data-create="mafia" aria-label="Create a Mafia room">
+              <svg class="n-icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg> Create room
+            </button>
           </div>
         </li>
       </ul>

@@ -29,7 +29,7 @@ describe('RoomRegistry', () => {
   const createRegistry = (options = {}) => {
     rooms = new RoomRegistry({
       rng: seededRng(7),
-      createRoom: (code, gameId) => new Room({ code, gameId, onChange: () => {} }),
+      createRoom: (code, game) => new Room({ code, game, onChange: () => {} }),
       ...options,
     });
     return rooms;
@@ -41,9 +41,11 @@ describe('RoomRegistry', () => {
   });
 
   it('opens rooms with unique codes and finds them by code', () => {
-    const a = rooms.create('old-maid');
+    const a = rooms.create('mafia');
     const b = rooms.create();
     assert.notEqual(a.code, b.code);
+    assert.equal(a.settings.game, 'mafia');
+    assert.equal(b.settings.game, 'old-maid');
     assert.equal(rooms.get(a.code), a);
     assert.equal(rooms.get(a.code.toLowerCase()), a);
     assert.equal(rooms.get('ZZZZZZ'), undefined);

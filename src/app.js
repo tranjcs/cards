@@ -18,7 +18,7 @@ const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const ROOM_PAGE = path.join(PUBLIC_DIR, 'room.html');
 const DEFAULT_IDLE_TIMEOUT_MS = 20 * 60 * 1000;
 const ROOM_SWEEP_MS = 30 * 1000;
-// Client messages are tiny (a number or a small object); refuse anything bigger.
+// Client messages are tiny (a number, a few card ids or a small object); refuse anything bigger.
 const MAX_MESSAGE_BYTES = 4 * 1024;
 const RATE_LIMIT = Object.freeze({ capacity: 20, perSecond: 5 });
 
@@ -36,6 +36,12 @@ const ACTIONS = Object.freeze({
   [Events.VOTE_KICK_HOST]: (room, id) => room.voteKickHost(id),
   [Events.DRAW_FROM_PLAYER]: (room, id, index) => room.drawFromPlayer(id, index),
   [Events.DRAW_FROM_PILE]: (room, id) => room.drawFromPile(id),
+  [Events.PLAY_CARDS]: (room, id, cardIds) => room.playCards(id, cardIds),
+  [Events.PASS]: (room, id) => room.pass(id),
+  [Events.ASK]: (room, id, request) => room.ask(id, request),
+  [Events.GO_FISH]: (room, id) => room.goFish(id),
+  [Events.NIGHT_PICK]: (room, id, publicId) => room.nightPick(id, publicId),
+  [Events.DAY_VOTE]: (room, id, publicId) => room.dayVote(id, publicId),
 });
 
 /** Room.join refusals that end the connection, and the reason the client is shown. */
@@ -101,10 +107,10 @@ function createApp({
     maxRooms,
     emptyRoomTtlMs,
     rng,
-    createRoom: (code, gameId) => {
+    createRoom: (code, game) => {
       const room = new Room({
         code,
-        gameId,
+        game,
         turnTimeoutMs,
         hostKickVotes,
         maxMembers: maxRoomSize,

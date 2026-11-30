@@ -1,7 +1,8 @@
-# Cards (Old Maid)
+# Cards (Old Maid, Pusoy Dos, Go Fish, Mafia)
 
-A real-time multiplayer card game played with a standard 52-card deck, built with Node.js,
-Express and Socket.IO. The first game is **Old Maid**.
+Real-time multiplayer card games played with a standard 52-card deck, built with Node.js,
+Express and Socket.IO. The host picks the game: **Old Maid**, **Pusoy Dos**, **Go Fish** or
+**Mafia**.
 
 ## Run
 
@@ -20,10 +21,10 @@ Use `npm run dev` to restart on file changes.
 | Variable          | Default   | Description                                                  |
 | ----------------- | --------- | ------------------------------------------------------------ |
 | `PORT`            | `3000`    | HTTP port                                                    |
-| `TURN_TIMEOUT_MS` | `30000`   | Time per turn; when it runs out a random card is drawn for you |
+| `TURN_TIMEOUT_MS` | `30000`   | Time per turn; when it runs out a move is made for you (Old Maid: a random draw; Pusoy Dos: pass, or lead your lowest card; Go Fish: ask a random player for a random rank). Mafia has no turns: its nights and days are timed separately (below) |
 | `HOST_KICK_VOTES` | `5`       | Minimum guest votes needed to kick the host                  |
 | `IDLE_TIMEOUT_MS` | `1200000` | Disconnect a client with no activity for this long (20 min)  |
-| `MAX_ROOM_SIZE`   | `50`      | Most people in one room at once (players beyond the game's 10 seats watch) |
+| `MAX_ROOM_SIZE`   | `50`      | Most people in one room at once (beyond the game's seats, they watch) |
 | `MAX_ROOMS`       | `500`     | Most rooms open at once                                      |
 | `EMPTY_ROOM_TTL_MS` | `300000` | How long an empty room stays open (5 min), so a reload doesn't lose it |
 | `MAX_CONNECTIONS_PER_IP` | `6` | Most simultaneous connections (tabs) from one IP address; `0` = unlimited |
@@ -35,12 +36,16 @@ Use `npm run dev` to restart on file changes.
 
 ### Pages
 
-- **Home** (`/`): pick a game and **create a room**, or **join** one with a room code (a pasted
-  invite link works too). The name you enter is remembered in this browser.
-- **Room** (`/room/ABC234`): the lobby, with the room code, copy-code and copy-invite-link buttons
-  (and the system share sheet where the browser has one), the players, the host's settings and
-  everyone's ready status. Once the game starts, the same page shows the card table.
-  Someone who opens an invite link without having picked a name is asked for one first.
+- **Home** (`/`): pick a game and **create a room** for it, or **join** one with a room code (a
+  pasted invite link works too). The name you enter is remembered in this browser.
+- **Room** (`/room/ABC234`): before a game, the **lobby**: the room code with copy-code and
+  copy-invite-link buttons (and the system share sheet where the browser has one), a tile per
+  player showing who's ready, the host's game settings, and Ready / Start. Someone who opens an
+  invite link without having picked a name is asked for one first. Once a game starts, the same
+  page shows the card table; the room code stays in its menu (☰) for late arrivals.
+
+The home page and the lobby use a dark look of their own (`public/css/night.css`); the card
+table keeps its light/dark/system theme.
 
 ### Phase 1: the lobby
 
@@ -54,8 +59,14 @@ no name means **Player N**. A reloading or reconnecting tab gets its name back.
 - The **first** person in is the **host**; everyone else is a **guest**.
 - **Guests** tap **Ready** when they're set (and can take it back). The host is always ready.
 - The **host** decides:
-  - when to start the game: at least 2 players, and everyone who'd be dealt in must be ready,
-  - how many cards each player is dealt (or "all cards", the classic deal),
+  - which game to play (Old Maid, Pusoy Dos, Go Fish or Mafia); the room starts with the game
+    picked on the home page,
+  - when to start the game: at least 2 players (4 for Mafia), and everyone who'd be dealt in must
+    be ready. After a game ends, **Play again** starts a rematch straight away; **Back to lobby**
+    returns everyone to the lobby, where they ready up again,
+  - for Old Maid, how many cards each player is dealt (or "all cards", the classic deal),
+  - for Mafia, how many Mafia members there are, whether to deal a Doctor and a Detective,
+    and how long each day lasts,
   - and can **kick** any player, before or during a game.
 - **Guests** can vote to kick the host. It takes at least **5 votes** (`HOST_KICK_VOTES`);
   a guest can withdraw their vote. When the host leaves or is voted out, the guest who has
@@ -63,9 +74,9 @@ no name means **Player N**. A reloading or reconnecting tab gets its name back.
 
 ### Phase 2: dealing and playing
 
-Everyone in the room when the host presses **Start** is dealt in (up to 10 players); anyone
-joining later watches until the next game. Starting a game clears everyone's ready mark, so a
-rematch needs a fresh round of ready-ups.
+Everyone in the room when the host presses **Start** is dealt in (up to 10 players for Old Maid
+and Go Fish, 4 for Pusoy Dos, 20 for Mafia); anyone else, and anyone joining later, watches until
+the next game.
 
 Old Maid rules as implemented:
 
@@ -79,16 +90,127 @@ Old Maid rules as implemented:
 5. Once the draw pile is empty, players with no cards are **safe**. The last player holding a
    card, the Old Maid, loses.
 
-If a player leaves mid-game, their cards go to the next player clockwise. The server is
+If a player leaves mid-game, their cards go to the next player clockwise.
+
+Pusoy Dos ("Big Two") rules as implemented:
+
+1. Cards rank **3 (lowest)** up to K, A, **2 (highest)**; suits break ties: ♣ < ♠ < ♥ < ♦.
+2. Each player is dealt 13 cards (17 with three players); the rest are set aside face down.
+3. Whoever holds the lowest card dealt (the 3♣ with four players) leads, and the first play must
+   include that card.
+4. A play is a single, a pair, three of a kind, or a five-card hand. Five-card hands rank
+   straight < flush < full house < four of a kind (plus any card) < straight flush. Straights run
+   from 3-4-5-6-7 to 10-J-Q-K-A (no 2s, no wrapping round). Singles, pairs, straights, flushes
+   and straight flushes are compared by their highest card; three of a kind, full houses and four
+   of a kind by the rank of the matching cards.
+5. Going clockwise, each player beats the table with a higher play of the same number of cards,
+   or passes. A player who passed may still play on a later turn. When everyone else passes in a
+   row, the last player to play clears the table and leads anything.
+6. The first player to get rid of all their cards wins.
+
+Go Fish rules as implemented (full 52-card deck):
+
+1. Each player is dealt 7 cards (5 with four or more players), clockwise from a random first
+   player. The rest form the **draw pile** (the pond).
+2. On your turn, ask any other player who has cards for a rank you hold. If they have any, they
+   hand **all** of them over and you go again.
+3. If not, **go fish**: draw from the pile. If you draw the rank you asked for, you show it and go
+   again; otherwise play passes clockwise.
+4. Four of a kind make a **book**, laid down automatically.
+5. A player with no cards draws one at the start of their turn; once the pile is empty too,
+   they're out. If nobody else has cards to ask, you just draw from the pile.
+6. When all 13 books are made, the player with the most books wins (ties share the win).
+
+Asks and their results are public, as at a real table; a card fished from the pile is only shown
+to the player who drew it, unless it's the rank they asked for. If a player leaves, their cards
+go to the next player clockwise (their books leave with them); a player who runs out of time
+asks a random player for a random rank.
+
+In any game you can arrange your own hand with the **Value / Suit / Free** buttons: by the
+game's card order, grouped by suit (♣ ♠ ♥ ♦), or in any order you like by dragging cards (on a
+touch screen, press and hold a card first; with a keyboard, Alt + ←/→ moves the focused card).
+Dragging switches to Free. The arrangement only exists in your browser tab.
+
+In Pusoy Dos, a player who runs out of time passes (or, when leading, plays their lowest card). If a player
+leaves, their cards are set aside; if theirs was the play on the table, the next player leads.
+
+Mafia, the party game, with playing cards as role cards. There's no chat: talk in person or on a
+call, and the app deals the roles, runs the night and counts the votes. The host picks how many
+**Mafia members** there are ("auto" is about one per four players), whether to deal a **Doctor**
+and a **Detective**, and how long each **day** lasts (1 to 10 minutes; 3 by default). Rules as
+implemented:
+
+1. Everyone is dealt one card face down. An **ace** makes you **Mafia**, the **Q♥** the
+   **Doctor**, the **K♠** the **Detective**, and a number card a **Villager**. The Mafia know
+   each other. There are never so many Mafia that one kill could leave them level with the town,
+   so the town always gets a first day.
+2. **Night** (45 seconds) comes first. Every living player picks someone:
+   - the **Mafia** pick who to kill; teammates see each other's picks, and the most popular pick
+     wins (ties are broken at random);
+   - the **Doctor** picks who to protect, themselves included, but never the same person two
+     nights running;
+   - the **Detective** picks who to investigate, and alone learns whether they're Mafia;
+   - **Villagers** pick a suspect. It does nothing, but since everyone taps their screen at night,
+     nobody can tell who has a role.
+
+   The night ends once everyone has picked, or when time runs out. If no Mafia member picked
+   by then, the Mafia kill someone at random. At dawn the victim is out, unless the Doctor
+   protected them.
+3. **Day.** Everyone talks it over, then each living player votes for someone or for nobody.
+   Votes are public and can be changed. The day ends once everyone has voted, or when time runs
+   out (anyone who didn't vote abstains). The player with the most votes is out, unless it's a
+   tie or "nobody" has as many votes.
+4. A player who is out, whether killed, voted out or gone from the room, has their card turned
+   face up. The **town wins** when every Mafia member is out; the **Mafia win** as soon as they
+   match the town in number. Then every card is shown.
+
+Players who are out, and anyone who joined late, watch without acting.
+
+### Playing on a phone held sideways
+
+On a phone in landscape, players get a first-person **table view** instead of the normal layout:
+
+- **Hold the phone up** and your hand fills the screen, like cards held in front of your face.
+  Every card's corner shows; big hands (13 cards in Pusoy Dos) get a little smaller to fit.
+- **Tilt it down a little** and your hand lowers to a strip, showing the piles on the felt.
+- **Turn left or right** to see everyone else in their seats, clockwise in turn order, so the
+  next player sits on your left.
+
+What you tap depends on the game:
+
+- **Old Maid**: on your turn the player you take from holds their cards out with a "Take a card"
+  tag; tap one, or tap the draw pile.
+- **Go Fish**: players you can ask have an "Ask" tag; tap one to ask them, then pick a rank from
+  the bar at the bottom. When nobody has cards to ask, tap the pond to go fish. Books show on
+  each player's name plate.
+- **Pusoy Dos**: tap cards in your hand to pick them (you can line up a play before your turn),
+  then **Play** or **Pass** from the bar at the bottom, which also shows what you need to beat.
+  The cards played this round lie face up on the felt. Your picks and your Value / Suit / Free
+  arrangement are the same as in the normal layout.
+- **Mafia**: tap a player to pick them at night or vote for them by day; "Yourself" and "Nobody"
+  are buttons at the bottom when you may choose them. Your role card is in your hand, the room
+  darkens at night, and the felt shows which night or day it is.
+
+The phone's motion sensor moves the view (iPhones ask for permission once, from a button);
+dragging and the arrow keys work too. Small wobbles are ignored and tilting is scaled down, so the
+view stays calm in your hand. **Recenter** makes however you're holding the phone count as
+looking straight ahead. The seat bar at the top shows where everyone sits; tap a seat to turn to
+that player. **Flat view** switches back to the normal layout (remembered per browser), and a
+**Table view** button in the header switches again. Games of more than 10 players (Mafia allows
+20), portrait screens, tablets, computers, people watching and the lobby use the normal layout.
+It's plain DOM with CSS 3D transforms, so it needs no library and works under the strict
+Content-Security-Policy.
+
+The server is
 authoritative: it validates every action, and each client only ever receives its own hand
 (other players' cards are sent as counts).
 
 ### HTTP API
 
-| Request                 | Response                                                         |
-| ----------------------- | ---------------------------------------------------------------- |
+| Request | Response |
+| ------- | -------- |
 | `POST /api/rooms` `{ "game": "old-maid" }` | `201` with the room's summary (`code`, `game`, `players`, `maxPlayers`, `phase`, `host`). The creator joins next, from the room page, and becomes host. |
-| `GET /api/rooms/:code`  | `200` with the room's summary, or `404` if no open room has that code |
+| `GET /api/rooms/:code` | `200` with the room's summary, or `404` if no open room has that code |
 
 Errors are JSON: `{ "error": "<code>", "message": "<readable>" }`. Clients then connect to
 Socket.IO with `auth: { room: "<code>", name: "<name>" }`.
@@ -99,7 +221,10 @@ The server is authoritative and treats everything from clients as untrusted:
 
 - **Hidden information stays hidden.** Each client only receives its own hand; other hands are
   sent as card counts. The card you took is only revealed to you and the player you took it from.
-  Shuffles use `crypto`, and picks from another player's face-down cards are random.
+  In Mafia, a client learns only its own role, the Mafia their teammates (and their night picks),
+  and the Detective what they investigated; night picks are never sent to anyone else. Roles are
+  revealed only for players who are out, and for everyone once the game ends. Shuffles use
+  `crypto`, and picks from another player's face-down cards are random.
 - **Input validation.** Every action checks the sender's role and turn and validates its payload;
   bad input gets an error message, never a crash. Messages over 4 KB are refused.
 - **Cross-site connections are refused.** WebSockets aren't covered by CORS, so the server checks
@@ -214,15 +339,19 @@ src/
     Card.js              Immutable playing card, suits and ranks
     Pile.js              Ordered stack of cards (draw pile, discard pile)
     Deck.js              Standard 52-card deck (a Pile)
-    Hand.js              A player's cards; finds and removes pairs
+    Hand.js              A player's cards, kept sorted; finds and removes pairs and books
   game/
-    CardGame.js          Base class: seats, random first player, clockwise turns, piles, log
+    CardGame.js          Base class: seats, random first player, clockwise turns, piles, log, timing hooks
     OldMaidGame.js       Old Maid rules (extends CardGame)
-    catalog.js           The games a room can be created for
+    PusoyDosGame.js      Pusoy Dos rules (extends CardGame)
+    pusoyDosCombos.js    Pusoy Dos card order, play types and which play beats which
+    GoFishGame.js        Go Fish rules (extends CardGame)
+    MafiaGame.js         Mafia rules: role cards, nights, day votes, win check (extends CardGame)
+    games.js             The games the host can choose from
     TurnOrder.js         Clockwise seating and whose turn it is
     GameSettings.js      Host-chosen options (immutable)
   room/
-    Room.js              Host/guests, ready-ups, settings, kicks, host vote, turn timer, per-player views
+    Room.js              Host/guests, ready-ups, settings, kicks, host vote, countdown, per-player views
     RoomRegistry.js      Open rooms by code; closes rooms left empty
     roomCode.js          Generates and validates room codes
     Player.js            A connected player
@@ -236,12 +365,20 @@ scripts/
 public/
   index.html             Home page: pick a game, create or join a room
   room.html              Room page: lobby and card table (served at /room/:code)
-  css/style.css          Styles (dark theme, phone layout)
-  js/common.js           Helpers shared by both pages
-  js/home.js             Home page client
-  js/room.js             Room page client
+  css/night.css          The home page's and lobby's dark look (classes prefixed n-)
+  css/style.css          Card table styles (light/dark, phone layout)
+  css/tableview.css      Styles for the sideways-phone table view
   js/cards.js            Renders playing cards
-test/                    Unit tests for every class, plus a Socket.IO integration test
+  js/handArranger.js     Arranging your own hand: by value, by suit, or by dragging
+  js/mafia.js            Mafia's news, pick/vote bar and role card
+  js/common.js           Helpers shared by both pages: saved name, room codes, icons
+  js/home.js             Home page client
+  js/lobby.js            The room's lobby view
+  js/client.js           Room page client: connects to the room, renders the table
+  js/look.js             Where the player is looking: motion sensor, dragging, arrow keys
+  js/tableview.js        First-person 3D table for phones held sideways (CSS 3D); knows no game's rules
+  js/tablegames.js       What the table view draws for each game
+test/                    Unit tests for every class, plus Socket.IO integration tests
 ```
 
 The layers only depend downwards: `app` → `room` → `game` → `cards`. Everything below `app`
@@ -252,9 +389,13 @@ deterministically.
 
 New host options (cards drawn per turn, skips, showing or hiding hands, turning the piles
 on or off) belong in `GameSettings` and are read by the game. A different game extends
-`CardGame` and implements its actions plus `removePlayer`, `autoPlay` and `viewFor`, then gets
-an entry in `src/game/catalog.js` and a tile on the home page (`public/index.html`), where
-"Go Fish" and "Crazy Eights" are placeholders marked *Coming soon*.
+`CardGame` and implements its actions plus `removePlayer`, `autoPlay` and `viewFor` (whose
+result carries a `type` the client renders by). A game without turns, like Mafia, overrides
+`timerKey`, `timeLimitMs` and `timeOut` instead of implementing `autoPlay`, and the room times
+whatever step `timerKey` names. Register it in `GameSettings` (`GameType`) and
+`src/game/games.js`, route its actions through `Room` and `app.js`, and render it in
+`public/js/client.js`. Give it a tile on the home page (`public/index.html`) and a rules line
+in `public/js/lobby.js`.
 
 ## Development
 

@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { io: connect } = require('socket.io-client');
 const { createApp } = require('../src/app');
 const { Events, Phase, KickReason } = require('../src/constants');
+const { GameType } = require('../src/game/GameSettings');
 const { seededRng } = require('./helpers/seededRng');
 
 /** Opens a room through the HTTP API and returns its code. */
@@ -16,6 +17,13 @@ async function openRoom(url, body = { game: 'old-maid' }) {
   });
   assert.equal(res.status, 201);
   return (await res.json()).code;
+}
+
+/** Has every guest mark themselves ready, and waits until the host may start. */
+async function readyUp(host, guests) {
+  const startable = next(host, Events.STATE, (s) => s.canStart);
+  guests.forEach((guest) => guest.emit(Events.SET_READY, true));
+  await startable;
 }
 
 /** Resolves with the next `event` payload matching `predicate`. */
@@ -67,7 +75,7 @@ describe('app (Socket.IO integration)', () => {
     assert.match(await home.text(), /<title>Cards<\/title>/);
     const room = await fetch(`${url}/room/ABC234`);
     assert.equal(room.status, 200);
-    assert.match(await room.text(), /id="room-code"/);
+    assert.match(await room.text(), /id="lobby-code"/);
   });
 
   it('tidies room links: upper-cases codes and sends bad ones home', async () => {
@@ -79,12 +87,12 @@ describe('app (Socket.IO integration)', () => {
     assert.equal(bad.headers.get('location'), '/');
   });
 
-  it('opens rooms and looks them up by code', async () => {
-    const code = await openRoom(url);
+  it('opens rooms for the chosen game and looks them up by code', async () => {
+    const code = await openRoom(url, { game: GameType.MAFIA });
     const res = await fetch(`${url}/api/rooms/${code.toLowerCase()}`);
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), {
-      code, game: { id: 'old-maid', name: 'Old Maid' }, players: 0, maxPlayers: 10, phase: Phase.LOBBY, host: null,
+      code, game: { type: 'mafia', title: 'Mafia' }, players: 0, maxPlayers: 20, phase: Phase.LOBBY, host: null,
     });
     const missing = await fetch(`${url}/api/rooms/ZZZZZZ`);
     assert.equal(missing.status, 404);
@@ -151,9 +159,7 @@ describe('app (Socket.IO integration)', () => {
     // The host can't start until every guest is ready.
     host.emit(Events.START_GAME);
     assert.equal((await next(host, Events.ERROR)).code, 'not-ready');
-    guest1.emit(Events.SET_READY, true);
-    guest2.emit(Events.SET_READY, true);
-    await next(host, Events.STATE, (s) => s.canStart);
+    await readyUp(host, [guest1, guest2]);
 
     // Start: everyone is dealt in and someone has the turn.
     host.emit(Events.START_GAME);
@@ -188,6 +194,183 @@ describe('app (Socket.IO integration)', () => {
     assert.ok((await next(socket, Events.ERROR)).message);
     socket.emit(Events.DRAW_FROM_PLAYER, { evil: true });
     assert.ok((await next(socket, Events.ERROR)).message);
+  });
+});
+
+describe('app (Pusoy Dos)', () => {
+  let server;
+  let io;
+  let rooms;
+  let room;
+  let url;
+  const sockets = [];
+  const join = async () => {
+    const socket = connect(url, { forceNew: true, transports: ['websocket'], auth: { room: room.code } });
+    sockets.push(socket);
+    socket.state = await next(socket, Events.STATE);
+    socket.on(Events.STATE, (state) => { socket.state = state; });
+    return socket;
+  };
+
+  before(async () => {
+    ({ server, io, rooms } = createApp({ rng: seededRng(4) }));
+    await new Promise((resolve) => server.listen(0, resolve));
+    url = `http://localhost:${server.address().port}`;
+    room = rooms.get(await openRoom(url));
+  });
+
+  after(async () => {
+    sockets.forEach((s) => s.disconnect());
+    rooms.dispose();
+    await new Promise((resolve) => io.close(resolve));
+  });
+
+  it('plays Pusoy Dos over the socket', async () => {
+    const host = await join();
+    const guest = await join();
+    const hostSocket = host;
+    hostSocket.emit(Events.UPDATE_SETTINGS, { game: 'pusoy-dos' });
+    await next(hostSocket, Events.STATE, (s) => s.settings.game === 'pusoy-dos');
+    await readyUp(host, [guest]);
+    hostSocket.emit(Events.START_GAME);
+    await Promise.all([host, guest].map((s) => (s.state.game?.type === 'pusoy-dos' && s.state.phase === Phase.PLAYING
+      ? null : next(s, Events.STATE, (st) => st.game?.type === 'pusoy-dos'))));
+    const leader = [host, guest].find((s) => s.state.game.isYourTurn);
+    const other = [host, guest].find((s) => s !== leader);
+    const opening = leader.state.game.mustInclude;
+    assert.ok(opening);
+
+    other.emit(Events.PLAY_CARDS, [opening.id]);
+    assert.equal((await next(other, Events.ERROR)).code, 'not-your-turn');
+    leader.emit(Events.PLAY_CARDS, [opening.id]);
+    const seen = await next(other, Events.STATE, (s) => s.game.table !== null);
+    assert.deepEqual(seen.game.table.cards, [opening]);
+    assert.equal(seen.game.canPass, true);
+    other.emit(Events.PASS);
+    await next(leader, Events.STATE, (s) => s.game.isYourTurn && s.game.table === null);
+  });
+});
+
+describe('app (Go Fish over Socket.IO)', () => {
+  let server;
+  let io;
+  let rooms;
+  let room;
+  let url;
+  const sockets = [];
+
+  before(async () => {
+    ({ server, io, rooms } = createApp({ rng: seededRng(5) }));
+    await new Promise((resolve) => server.listen(0, resolve));
+    url = `http://localhost:${server.address().port}`;
+    room = rooms.get(await openRoom(url));
+  });
+
+  after(async () => {
+    sockets.forEach((s) => s.disconnect());
+    rooms.dispose();
+    await new Promise((resolve) => io.close(resolve));
+  });
+
+  it('lets the host pick Go Fish and players ask each other', async () => {
+    const players = [];
+    for (let i = 0; i < 2; i += 1) {
+      const socket = connect(url, { forceNew: true, transports: ['websocket'], auth: { room: room.code } });
+      sockets.push(socket);
+      socket.on(Events.STATE, (state) => { socket.state = state; });
+      await next(socket, Events.STATE);
+      players.push(socket);
+    }
+    const [host, guest] = players;
+    host.emit(Events.UPDATE_SETTINGS, { game: 'go-fish' });
+    await next(guest, Events.STATE, (s) => s.settings.game === 'go-fish');
+
+    await readyUp(host, [guest]);
+    const started = players.map((s) => next(s, Events.STATE, (st) => st.phase === Phase.PLAYING));
+    host.emit(Events.START_GAME);
+    await Promise.all(started);
+    assert.equal(guest.state.game.type, 'go-fish');
+    assert.equal(guest.state.game.drawPile.count, 52 - 14);
+
+    const current = players.find((s) => s.state.game.isYourTurn);
+    const other = players.find((s) => s !== current);
+    // Wrong game's move, then a malformed ask: errors, no crash.
+    current.emit(Events.DRAW_FROM_PILE);
+    assert.equal((await next(current, Events.ERROR)).code, 'wrong-game');
+    current.emit(Events.ASK, { seat: 'x' });
+    assert.equal((await next(current, Events.ERROR)).code, 'invalid-target');
+
+    const { game } = current.state;
+    const target = game.seats.find((seat) => seat.isTarget);
+    const asked = next(other, Events.STATE, (s) => s.game.log.some((line) => line.includes(' asked ')));
+    current.emit(Events.ASK, { seat: target.seat, rank: game.askableRanks[0] });
+    await asked;
+  });
+});
+
+describe('app (Mafia over Socket.IO)', () => {
+  let server;
+  let io;
+  let rooms;
+  let room;
+  let url;
+  const sockets = [];
+
+  const join = async () => {
+    const socket = connect(url, { forceNew: true, transports: ['websocket'], auth: { room: room.code } });
+    sockets.push(socket);
+    socket.state = await next(socket, Events.STATE);
+    socket.on(Events.STATE, (state) => { socket.state = state; });
+    return socket;
+  };
+
+  before(async () => {
+    ({ server, io, rooms } = createApp({ rng: seededRng(3) }));
+    await new Promise((resolve) => server.listen(0, resolve));
+    url = `http://localhost:${server.address().port}`;
+    room = rooms.get(await openRoom(url));
+  });
+
+  after(async () => {
+    sockets.forEach((s) => s.disconnect());
+    rooms.dispose();
+    await new Promise((resolve) => io.close(resolve));
+  });
+
+  it('deals secret roles and plays a night through to the day vote', async () => {
+    const players = [];
+    for (let i = 0; i < 5; i += 1) players.push(await join());
+    const [host] = players;
+    host.emit(Events.UPDATE_SETTINGS, { game: GameType.MAFIA });
+    await next(host, Events.STATE, (s) => s.settings.game === GameType.MAFIA);
+    await readyUp(host, players.slice(1));
+    host.emit(Events.START_GAME);
+    await Promise.all(players.map((p) => (p.state.phase === Phase.PLAYING
+      ? null : next(p, Events.STATE, (s) => s.phase === Phase.PLAYING))));
+
+    // Everyone knows their own role, and only one Mafia member means nobody knows anyone else's.
+    for (const p of players) {
+      assert.equal(p.state.game.type, GameType.MAFIA);
+      assert.ok(p.state.game.you.role);
+      assert.equal(p.state.game.seats.filter((seat) => seat.role).length, 1);
+    }
+
+    // Everyone picks; the night ends and the day begins.
+    const daybreak = Promise.all(players.map((p) => next(p, Events.STATE, (s) => s.game.stage !== 'night')));
+    for (const p of players) p.emit(Events.NIGHT_PICK, p.state.game.night.choices[0]);
+    const [day] = await daybreak;
+    assert.equal(day.game.stage, 'day');
+    assert.ok(day.game.headline);
+
+    // A living player votes for nobody; everyone sees it.
+    const voter = players.find((p) => p.state.game.day.canVote);
+    const tallied = next(host, Events.STATE, (s) => s.game.day?.nobodyVotes === 1);
+    voter.emit(Events.DAY_VOTE, null);
+    await tallied;
+
+    // Old Maid moves are refused.
+    voter.emit(Events.DRAW_FROM_PILE);
+    assert.equal((await next(voter, Events.ERROR)).code, 'wrong-game');
   });
 });
 

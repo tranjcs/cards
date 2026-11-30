@@ -4,6 +4,8 @@ const { describe, it, beforeEach, afterEach, mock } = require('node:test');
 const assert = require('node:assert/strict');
 const { Room } = require('../src/room/Room');
 const { Phase, KickReason } = require('../src/constants');
+const { GameType } = require('../src/game/GameSettings');
+const { MafiaGame, Role, Stage } = require('../src/game/MafiaGame');
 const { ActionError } = require('../src/errors');
 const { seededRng } = require('./helpers/seededRng');
 
@@ -25,6 +27,11 @@ describe('Room', () => {
   };
   const joinAll = (...ids) => ids.forEach((id) => room.join(id));
   const readyUp = (...ids) => ids.forEach((id) => room.setReady(id, true));
+  /** Readies every guest who isn't yet, then starts as `id`. */
+  const start = (id) => {
+    if (room.phase === Phase.LOBBY) readyUp(...room.memberIds.filter((m) => !room.isReady(m)));
+    room.startGame(id);
+  };
   const publicIdOf = (id) => room.members.get(id).publicId;
 
   beforeEach(() => {
@@ -91,10 +98,7 @@ describe('Room', () => {
   });
 
   describe('host controls', () => {
-    beforeEach(() => {
-      joinAll('a', 'b', 'c');
-      readyUp('b', 'c');
-    });
+    beforeEach(() => joinAll('a', 'b', 'c'));
 
     it('lets only the host change settings', () => {
       room.updateSettings('a', { cardsPerPlayer: 5 });
@@ -106,7 +110,7 @@ describe('Room', () => {
 
     it('lets only the host start the game, with at least two players', () => {
       assert.throws(() => room.startGame('b'), { code: 'not-host' });
-      room.startGame('a');
+      start('a');
       assert.equal(room.phase, Phase.PLAYING);
       assert.deepEqual(room.game.playerIds, ['a', 'b', 'c']);
       assert.throws(() => room.startGame('a'), { code: 'game-running' });
@@ -122,7 +126,7 @@ describe('Room', () => {
 
     it('deals the chosen number of cards', () => {
       room.updateSettings('a', { cardsPerPlayer: 4 });
-      room.startGame('a');
+      start('a');
       assert.equal(room.game.drawPile.size, 51 - 12);
     });
 
@@ -140,7 +144,7 @@ describe('Room', () => {
     });
 
     it('can kick a player mid-game; their cards go to the next player', () => {
-      room.startGame('a');
+      start('a');
       room.kick('a', publicIdOf('b'));
       const { game } = room;
       assert.equal(game.isSeated('b'), false);
@@ -149,13 +153,50 @@ describe('Room', () => {
     });
 
     it('can end a game and start another', () => {
-      room.startGame('a');
+      start('a');
       room.endGame('a');
       assert.equal(room.phase, Phase.LOBBY);
       assert.throws(() => room.endGame('a'), { code: 'no-game' });
-      readyUp('b', 'c');
-      room.startGame('a');
+      start('a');
       assert.equal(room.phase, Phase.PLAYING);
+    });
+  });
+
+  describe('Go Fish', () => {
+    beforeEach(() => {
+      joinAll('a', 'b', 'c');
+      room.updateSettings('a', { game: 'go-fish' });
+    });
+
+    it('starts Go Fish when the host picks it', () => {
+      assert.equal(room.stateFor('b').settings.game, 'go-fish');
+      start('a');
+      assert.equal(room.stateFor('b').game.type, 'go-fish');
+      assert.equal(room.game.drawPile.size, 52 - 21);
+    });
+
+    it("plays asks through the room and refuses Old Maid moves", () => {
+      start('a');
+      const id = room.game.currentPlayerId;
+      assert.throws(() => room.drawFromPile(id), { code: 'wrong-game' });
+      const target = room.game.targetsFor(id)[0];
+      const rank = room.game.handOf(id).ranks[0];
+      const before = room.game.turnCount;
+      room.ask(id, { seat: room.game.playerIds.indexOf(target), rank });
+      assert.equal(room.game.turnCount, before + 1);
+    });
+
+    it('times out turns and finishes', () => {
+      start('a');
+      while (!room.game.isOver) mock.timers.tick(room.turnTimeoutMs);
+      assert.equal(room.phase, Phase.FINISHED);
+      assert.ok(room.stateFor('a').game.result.winners.length >= 1);
+    });
+
+    it("refuses Go Fish moves in Old Maid", () => {
+      room.updateSettings('a', { game: 'old-maid' });
+      start('a');
+      assert.throws(() => room.goFish(room.game.currentPlayerId), { code: 'wrong-game' });
     });
   });
 
@@ -172,7 +213,7 @@ describe('Room', () => {
       assert.deepEqual(room.stateFor('a').ready, { count: 2, needed: 3 });
     });
 
-    it('only starts once everyone is ready', () => {
+    it('only starts from the lobby once everyone is ready', () => {
       room.setReady('b', true);
       assert.equal(room.stateFor('a').canStart, false);
       assert.throws(() => room.startGame('a'), { code: 'not-ready', message: 'Waiting for Player 3 to get ready.' });
@@ -192,9 +233,8 @@ describe('Room', () => {
       assert.throws(() => room.setReady('b', 'yes'), { code: 'invalid-ready' });
       assert.throws(() => room.setReady('a', true), { code: 'host-ready' });
       assert.throws(() => room.setReady('nobody', true), { code: 'not-in-room' });
-      readyUp('b', 'c');
-      room.startGame('a');
-      assert.throws(() => room.setReady('b', false), { code: 'game-running' });
+      start('a');
+      assert.throws(() => room.setReady('b', false), { code: 'not-in-lobby' });
     });
 
     it('does not announce a change that changes nothing', () => {
@@ -204,14 +244,15 @@ describe('Room', () => {
       assert.equal(changes, before);
     });
 
-    it('clears ready marks when a game starts, so a rematch needs new ones', () => {
-      readyUp('b', 'c');
-      room.startGame('a');
+    it('clears ready marks when a game starts; a rematch skips them, the lobby needs them again', () => {
+      start('a');
       while (!room.game.isOver) mock.timers.tick(room.turnTimeoutMs);
       assert.equal(room.phase, Phase.FINISHED);
       assert.deepEqual(room.stateFor('a').ready, { count: 1, needed: 3 });
-      readyUp('b', 'c'); // allowed between games
-      assert.equal(room.stateFor('a').canStart, true);
+      assert.equal(room.stateFor('a').canStart, true); // "Play again" straight away
+      room.endGame('a');
+      assert.equal(room.stateFor('a').canStart, false);
+      assert.throws(() => room.startGame('a'), { code: 'not-ready' });
     });
 
     it('forgets the ready mark of someone who leaves, and of a guest who becomes host', () => {
@@ -223,34 +264,38 @@ describe('Room', () => {
       assert.deepEqual(room.stateFor('b').ready, { count: 2, needed: 3 });
     });
 
-    it('only waits for the people who would be dealt in', () => {
-      create();
-      const ids = Array.from({ length: 11 }, (_, i) => `p${i}`);
-      joinAll(...ids);
-      readyUp(...ids.slice(1, 10)); // p10 is the 11th: over the 10-player limit
-      assert.deepEqual(room.stateFor('p0').ready, { count: 10, needed: 10 });
-      room.startGame('p0');
-      assert.equal(room.game.playerIds.includes('p10'), false);
+    it('only waits for the people the chosen game would deal in', () => {
+      joinAll('d', 'e');
+      room.updateSettings('a', { game: 'pusoy-dos' }); // 2 to 4 players
+      readyUp('b', 'c', 'd'); // e is fifth, so they'd watch
+      assert.deepEqual(room.stateFor('a').ready, { count: 4, needed: 4 });
+      room.startGame('a');
+      assert.equal(room.game.playerIds.includes('e'), false);
+    });
+
+    it('complains about too few players before readiness', () => {
+      room.updateSettings('a', { game: 'mafia' }); // needs 4
+      assert.throws(() => room.startGame('a'), { code: 'player-count' });
     });
   });
 
   describe('room info', () => {
     it('describes itself for people about to join', () => {
-      create({ code: 'ABC234' });
+      create({ code: 'ABC234', game: 'go-fish' });
       joinAll('a', 'b');
       assert.deepEqual(room.summary(), {
         code: 'ABC234',
-        game: { id: 'old-maid', name: 'Old Maid' },
+        game: { type: 'go-fish', title: 'Go Fish' },
         players: 2,
         maxPlayers: 10,
         phase: Phase.LOBBY,
         host: 'Player 1',
       });
-      assert.deepEqual(room.stateFor('b').room, { code: 'ABC234', game: { id: 'old-maid', name: 'Old Maid' } });
+      assert.deepEqual(room.stateFor('b').room, { code: 'ABC234', game: { type: 'go-fish', title: 'Go Fish' } });
     });
 
     it('rejects an unknown game', () => {
-      assert.throws(() => create({ gameId: 'chess' }), RangeError);
+      assert.throws(() => create({ game: 'chess' }), { code: 'invalid-settings' });
     });
 
     it('remembers since when it has been empty', () => {
@@ -360,8 +405,7 @@ describe('Room', () => {
     it('keeps the game going after the host is voted out mid-game', () => {
       create({ hostKickVotes: 1 });
       joinAll('h', 'g1', 'g2');
-      readyUp('g1', 'g2');
-      room.startGame('h');
+      start('h');
       room.voteKickHost('g1');
       assert.equal(room.phase, Phase.PLAYING);
       assert.deepEqual(room.game.playerIds, ['g1', 'g2']);
@@ -371,8 +415,7 @@ describe('Room', () => {
   describe('playing', () => {
     beforeEach(() => {
       joinAll('a', 'b', 'c');
-      readyUp('b', 'c');
-      room.startGame('a');
+      start('a');
     });
 
     it('passes moves to the game and rejects moves out of turn', () => {
@@ -408,9 +451,8 @@ describe('Room', () => {
       while (!room.game.isOver) mock.timers.tick(room.turnTimeoutMs);
       assert.equal(room.phase, Phase.FINISHED);
       assert.ok(room.stateFor('a').game.result.loser);
-      readyUp('b', 'c');
       assert.equal(room.stateFor('a').canStart, true);
-      room.startGame('a');
+      start('a');
       assert.equal(room.phase, Phase.PLAYING);
     });
 
@@ -423,6 +465,178 @@ describe('Room', () => {
     it('returns to the lobby when everyone leaves', () => {
       ['a', 'b', 'c'].forEach((id) => room.leave(id));
       assert.equal(room.phase, Phase.LOBBY);
+    });
+
+    it('refuses Mafia moves', () => {
+      assert.throws(() => room.nightPick('a', publicIdOf('b')), { code: 'wrong-game' });
+      assert.throws(() => room.dayVote('a', null), { code: 'wrong-game' });
+    });
+  });
+
+  describe('choosing Mafia', () => {
+    it('shows Mafia\'s player limits and how many Mafia the table allows', () => {
+      joinAll('a', 'b', 'c');
+      room.updateSettings('a', { game: GameType.MAFIA });
+      assert.equal(room.stateFor('b').settings.game, GameType.MAFIA);
+      assert.deepEqual(room.stateFor('b').limits, { minPlayers: 4, maxPlayers: 20 });
+      assert.deepEqual(
+        { maxMafia: room.stateFor('b').settings.maxMafia, autoMafia: room.stateFor('b').settings.autoMafia },
+        { maxMafia: 1, autoMafia: 1 },
+      );
+    });
+
+    it('needs four players for Mafia', () => {
+      joinAll('a', 'b', 'c');
+      room.updateSettings('a', { game: GameType.MAFIA });
+      assert.equal(room.stateFor('a').canStart, false);
+      assert.throws(() => room.startGame('a'), { code: 'player-count' });
+      room.join('d');
+      readyUp('b', 'c', 'd');
+      assert.equal(room.stateFor('a').canStart, true);
+      start('a');
+      assert.ok(room.game instanceof MafiaGame);
+      assert.equal(room.stateFor('a').game.type, GameType.MAFIA);
+      assert.match(room.stateFor('a').activity.at(-1), /started a game of Mafia/);
+    });
+
+    it('can switch games between games', () => {
+      joinAll('a', 'b', 'c', 'd');
+      start('a');
+      assert.throws(() => room.updateSettings('a', { game: GameType.MAFIA }), { code: 'game-running' });
+      room.endGame('a');
+      room.updateSettings('a', { game: GameType.MAFIA });
+      start('a');
+      assert.equal(room.stateFor('a').game.type, GameType.MAFIA);
+    });
+  });
+
+  describe('playing Mafia', () => {
+    const everyone = ['a', 'b', 'c', 'd', 'e'];
+    const withRole = (role) => everyone.filter((id) => room.game.roleOf(id) === role);
+    /** Every living player picks, the Mafia going for `victim`. */
+    const pickAll = (victim) => {
+      for (const id of room.game.livingIds) {
+        const { choices } = room.stateFor(id).game.night;
+        const target = room.game.roleOf(id) === Role.MAFIA ? publicIdOf(victim) : choices[0];
+        room.nightPick(id, target);
+      }
+    };
+
+    beforeEach(() => {
+      create({ rng: seededRng(5) });
+      joinAll(...everyone);
+      room.updateSettings('a', { game: GameType.MAFIA, dayMinutes: 2 });
+      start('a');
+    });
+
+    it('shows each player only their own role', () => {
+      for (const id of everyone) {
+        const { game } = room.stateFor(id);
+        assert.equal(game.you.role, room.game.roleOf(id));
+        const known = game.seats.filter((s) => s.role).map((s) => s.name);
+        assert.deepEqual(known, [room.members.get(id).name]); // one Mafia member: no teammates
+      }
+    });
+
+    it('takes picks and votes by public id, never revealing connection ids', () => {
+      const [mafia] = withRole(Role.MAFIA);
+      const victim = everyone.find((id) => id !== mafia && room.game.roleOf(id) === Role.VILLAGER);
+      assert.throws(() => room.nightPick(mafia, 'p999'), { code: 'no-such-player' });
+      assert.throws(() => room.nightPick(mafia, { evil: true }), { code: 'no-such-player' });
+      assert.throws(() => room.drawFromPile(mafia), { code: 'wrong-game' });
+      room.nightPick(mafia, publicIdOf(victim));
+      assert.equal(room.stateFor(mafia).game.night.pick, publicIdOf(victim));
+      const state = JSON.stringify(room.stateFor(victim));
+      for (const id of everyone) assert.equal(state.includes(`"${id}"`), false, id);
+    });
+
+    it('moves from night to day once everyone has picked, and back after the vote', () => {
+      const [mafia] = withRole(Role.MAFIA);
+      const victim = everyone.find((id) => id !== mafia && room.game.roleOf(id) === Role.VILLAGER);
+      pickAll(victim);
+      assert.equal(room.game.stage, Stage.DAY);
+      // The victim died, unless the Doctor happened to protect them.
+      assert.ok([...room.game.dead].every((id) => id === victim));
+      const living = room.game.livingIds;
+      for (const id of living) room.dayVote(id, null);
+      assert.equal(room.game.stage, Stage.NIGHT);
+      assert.equal(room.game.round, 2);
+    });
+
+    it('times the night, then the day with the host\'s day length', () => {
+      assert.equal(room.stateFor('a').game.turnRemainingMs, MafiaGame.NIGHT_MS);
+      assert.equal(room.stateFor('a').game.turnTimeoutMs, MafiaGame.NIGHT_MS);
+      mock.timers.tick(MafiaGame.NIGHT_MS);
+      assert.equal(room.game.stage, Stage.DAY);
+      assert.equal(room.game.dead.size, 1); // nobody picked, so the Mafia struck at random
+      assert.equal(room.stateFor('a').game.turnTimeoutMs, 2 * 60 * 1000);
+      mock.timers.tick(60 * 1000);
+      assert.equal(room.stateFor('a').game.turnRemainingMs, 60 * 1000);
+      mock.timers.tick(60 * 1000);
+      assert.equal(room.game.stage, Stage.NIGHT);
+    });
+
+    it('treats a player who leaves as out, naming them in the log', () => {
+      const [mafia] = withRole(Role.MAFIA);
+      const name = room.members.get(mafia).name;
+      room.leave(mafia);
+      assert.equal(room.phase, Phase.FINISHED);
+      const { game } = room.stateFor('a');
+      assert.equal(game.result.winner, 'town');
+      assert.ok(game.log.some((line) => line.startsWith(`${name} left the game. They were Mafia`)));
+      assert.equal(room.stateFor('a').game.turnRemainingMs, null);
+    });
+
+    it('lets dead players and late arrivals watch without acting', () => {
+      mock.timers.tick(MafiaGame.NIGHT_MS);
+      const [dead] = room.game.dead;
+      assert.throws(() => room.dayVote(dead, null), { code: 'eliminated' });
+      room.join('late');
+      const { game } = room.stateFor('late');
+      assert.equal(game.isPlaying, false);
+      assert.equal(game.day.canVote, false);
+      assert.throws(() => room.dayVote('late', null), { code: 'not-playing' });
+    });
+  });
+
+  describe('choosing a game', () => {
+    beforeEach(() => joinAll('a', 'b', 'c', 'd', 'e'));
+
+    it('offers Old Maid, Pusoy Dos, Go Fish and Mafia, with Old Maid by default', () => {
+      const state = room.stateFor('b');
+      assert.equal(state.settings.game, 'old-maid');
+      assert.deepEqual(state.games.map((g) => g.title), ['Old Maid', 'Pusoy Dos', 'Go Fish', 'Mafia']);
+      assert.throws(() => room.updateSettings('a', { game: 'poker' }), { code: 'invalid-settings' });
+    });
+
+    it('starts Pusoy Dos with at most four players; the rest watch', () => {
+      room.updateSettings('a', { game: 'pusoy-dos' });
+      assert.deepEqual(room.stateFor('a').limits, { minPlayers: 2, maxPlayers: 4 });
+      start('a');
+      assert.deepEqual(room.game.playerIds, ['a', 'b', 'c', 'd']);
+      assert.equal(room.stateFor('e').game.type, 'pusoy-dos');
+      assert.equal(room.stateFor('e').game.isPlaying, false);
+      assert.match(room.activity.at(-1), /started a game of Pusoy Dos/);
+    });
+
+    it('routes Pusoy Dos moves and rejects the other game\'s moves', () => {
+      room.updateSettings('a', { game: 'pusoy-dos' });
+      start('a');
+      const { game } = room;
+      const leader = game.currentPlayerId;
+      assert.throws(() => room.drawFromPile(leader), { code: 'wrong-game' });
+      room.playCards(leader, [game.openingCard.id]);
+      assert.equal(game.trick.playerId, leader);
+      room.pass(game.currentPlayerId);
+      assert.equal(game.turnCount, 2);
+    });
+
+    it('plays a Pusoy Dos game to the end on timeouts', () => {
+      room.updateSettings('a', { game: 'pusoy-dos' });
+      start('a');
+      while (!room.game.isOver) mock.timers.tick(room.turnTimeoutMs);
+      assert.ok(room.stateFor('a').game.result.winner);
+      assert.match(room.activity.join('\n'), /a move was made for them/);
     });
   });
 });

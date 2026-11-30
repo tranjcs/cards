@@ -1,7 +1,7 @@
 'use strict';
 
 const { generateRoomCode, normalizeRoomCode } = require('./roomCode');
-const { DEFAULT_GAME_ID, findGame } = require('../game/catalog');
+const { GameType, GAME_TYPES } = require('../game/GameSettings');
 const { ActionError } = require('../errors');
 
 const DEFAULT_MAX_ROOMS = 500;
@@ -16,7 +16,7 @@ const MAX_CODE_ATTEMPTS = 100;
 class RoomRegistry {
   /**
    * @param {object} options
-   * @param {(code: string, gameId: string) => import('./Room').Room} options.createRoom
+   * @param {(code: string, game: string) => import('./Room').Room} options.createRoom
    * @param {number} [options.maxRooms] - open rooms at once
    * @param {number} [options.emptyRoomTtlMs] - how long an empty room is kept
    * @param {import('../random').Rng} [options.rng]
@@ -40,20 +40,19 @@ class RoomRegistry {
   }
 
   /**
-   * Opens a new, empty room.
-   * @param {unknown} [gameId] - untrusted
+   * Opens a new, empty room. The host can still switch games in the lobby.
+   * @param {unknown} [game] - untrusted; one of GameType
    * @returns {import('./Room').Room}
    * @throws {ActionError} 'unknown-game' or 'too-many-rooms'
    */
-  create(gameId = DEFAULT_GAME_ID) {
-    const gameType = findGame(gameId);
-    if (!gameType) throw new ActionError('unknown-game', "That game isn't available.");
+  create(game = GameType.OLD_MAID) {
+    if (!GAME_TYPES.includes(game)) throw new ActionError('unknown-game', "That game isn't available.");
     if (this.rooms.size >= this.maxRooms) this.sweep();
     if (this.rooms.size >= this.maxRooms) {
       throw new ActionError('too-many-rooms', 'Too many rooms are open right now. Try again in a few minutes.');
     }
     const code = this.unusedCode();
-    const room = this.createRoom(code, gameType.id);
+    const room = this.createRoom(code, /** @type {string} */ (game));
     this.rooms.set(code, room);
     return room;
   }
